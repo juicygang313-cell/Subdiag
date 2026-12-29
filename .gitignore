@@ -1,0 +1,16 @@
+# личные данные и временные файлы — в репозиторий не попадают
+logs/
+reports/
+backup/
+share/
+python/
+data/outbox/
+data/settings.json
+data/learned.json
+data/service_backup.json
+data/kb_modules.json
+data/kb_codes.json
+__pycache__/
+*.pyc
+*.tmp
+*.rejected
