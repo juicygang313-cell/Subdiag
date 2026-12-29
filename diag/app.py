@@ -4,7 +4,10 @@ import os
 import threading
 import time
 
+import base64
+
 from . import dtc_db, obd, service, updater
+from .rom import DefLibrary, Rom, RomError
 from .elm327 import ELMTransport, list_ports
 from .op2cdc import OP2CdcTransport, list_ports as op2_ports
 from .j2534 import MAX_FILTERS, J2534Transport, list_devices, python_bits
@@ -867,12 +870,91 @@ class App:
     def sync_send_log(self, note):
         return self.sync.send_log(self.log.path, note)
 
+    # ---------- редактор прошивки ----------
+    def _rom_dirs(self):
+        dirs = [os.path.join(self.base, "data", "romdefs_custom"), os.path.join(self.base, "romdefs")]
+        for env in ("PROGRAMFILES(X86)", "PROGRAMFILES"):
+            root = os.environ.get(env)
+            if root:
+                dirs.append(os.path.join(root, "OpenECU", "EcuFlash", "rommetadata"))
+        return dirs
+
+    def _rom_library(self):
+        if getattr(self, "rom_lib", None) is None:
+            self.rom_lib = DefLibrary(self._rom_dirs())
+        return self.rom_lib
+
+    def _rom_need(self):
+        if not getattr(self, "rom", None):
+            raise RomError("Сначала откройте файл прошивки")
+        return self.rom
+
+    def rom_state(self):
+        r = getattr(self, "rom", None)
+        lib = self._rom_library()
+        res = {"open": bool(r), "defs_count": len(lib.index),
+               "defs_sources": [{"path": d, "count": len(lib.by_source.get(d, {}))} for d in lib.dirs]}
+        if r:
+            res["info"] = r.info()
+            res["tables"] = r.table_list()
+        return res
+
+    def rom_open(self, filename, b64):
+        data = base64.b64decode(b64)
+        self.rom = Rom(data, filename or "rom.bin", self._rom_library(),
+                       os.path.join(self.base, "data", "roms", "originals"))
+        self.log.log("ROM", "Открыт файл %s (%d байт), описание: %s" %
+                     (filename, len(data), self.rom.xmlid or "не найдено"))
+        return self.rom_state()
+
+    def rom_use_def(self, xmlid):
+        r = self._rom_need()
+        r.use_def(xmlid)
+        r._find_checksum()
+        return self.rom_state()
+
+    def rom_reload_defs(self):
+        self.rom_lib = None
+        lib = self._rom_library()
+        r = getattr(self, "rom", None)
+        if r:
+            r.lib = lib
+            r.hits = lib.identify(r.original)
+            if r.xmlid in lib.index:
+                r.use_def(r.xmlid)
+            elif r.hits:
+                r.use_def(r.hits[0])
+        return self.rom_state()
+
+    def rom_table(self, name):
+        return self._rom_need().table(name)
+
+    def rom_set(self, name, target, cells, op, value):
+        r = self._rom_need()
+        table, warnings = r.set_cells(name, target, cells, op, value)
+        return {"table": table, "warnings": warnings, "changes": r.changes(), "info": r.info()}
+
+    def rom_revert(self, name=None):
+        r = self._rom_need()
+        r.revert(name)
+        return {"changes": r.changes(), "info": r.info(), "table": r.table(name) if name else None}
+
+    def rom_build(self):
+        r = self._rom_need()
+        data, name = r.build_file()
+        folder = os.path.join(self.base, "data", "roms", "saved")
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, name), "wb") as f:
+            f.write(data)
+        self.log.log("ROM", "Сохранена изменённая прошивка %s (%d таблиц)" % (name, len(r.changes()["tables"])))
+        return data, name
+
     def make_share_zip(self):
         """Архив для передачи людям: без личных данных, журналов, ключа разработчика."""
         import zipfile
         personal = {"data/learned.json", "data/service_backup.json", "data/settings.json",
                     "data/kb_modules.json", "data/kb_codes.json"}
-        skip_dirs = ("logs", "reports", "backup", "outbox", "share", "python", "window", "__pycache__")
+        skip_dirs = ("logs", "reports", "backup", "outbox", "share", "python", "window", "roms", "__pycache__")
         out_dir = os.path.join(self.base, "share")
         os.makedirs(out_dir, exist_ok=True)
         path = os.path.join(out_dir, "SubaruDiag.zip")

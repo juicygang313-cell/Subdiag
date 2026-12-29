@@ -137,7 +137,7 @@ def update_app(base):
         if not n.startswith(root) or n.endswith("/"):
             continue
         rel = n[len(root):].replace("\\", "/")
-        if rel in KEEP or rel.startswith(("logs/", "reports/", "backup/", "data/outbox/", "python/", "share/", "window/")):
+        if rel in KEEP or rel.startswith(("logs/", "reports/", "backup/", "data/outbox/", "data/roms/", "python/", "share/", "window/")):
             continue
         dst = os.path.join(base, rel)
         if os.path.exists(dst):

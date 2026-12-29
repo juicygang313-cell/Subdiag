@@ -82,6 +82,27 @@ pre.log{background:#070a10;border:1px solid var(--line);border-radius:12px;paddi
 .spin{width:16px;height:16px;border:2px solid #fff6;border-top-color:#fff;border-radius:50%;display:inline-block;
   animation:s 1s linear infinite;vertical-align:-3px}
 @keyframes s{to{transform:rotate(360deg)}}
+.romwrap{display:grid;grid-template-columns:300px 1fr;gap:14px;margin-top:14px;align-items:start}
+.romwrap>*{min-width:0}
+.romlist{max-height:calc(100vh - 290px);overflow:auto;padding:10px}
+.romlist .cat{margin:8px 0 2px;color:var(--muted);font-size:12px;text-transform:uppercase;letter-spacing:.5px;cursor:pointer}
+.romlist .it{padding:6px 10px;border-radius:8px;cursor:pointer;font-size:13px;display:flex;gap:6px;align-items:center}
+.romlist .it:hover{background:var(--panel2)} .romlist .it.sel{background:var(--accent);color:#fff}
+.romlist .it .ty{margin-left:auto;font-size:11px;color:var(--muted)} .romlist .it.sel .ty{color:#dbe7ff}
+.romlist .it .chg{width:7px;height:7px;border-radius:50%;background:var(--warn);flex:none}
+.mapbox{overflow:auto;max-height:calc(100vh - 360px);border:1px solid var(--line);border-radius:10px;margin-top:12px;user-select:none}
+table.map{width:auto;border-collapse:separate;border-spacing:0}
+table.map td,table.map th{padding:5px 8px;border:0;border-right:1px solid #0006;border-bottom:1px solid #0006;
+  font:12px/1.2 Consolas,monospace;text-align:right;white-space:nowrap;text-transform:none;letter-spacing:0}
+table.map th{background:var(--panel2);color:var(--accent2);position:sticky;top:0;z-index:2;cursor:pointer}
+table.map th.ylab{position:sticky;left:0;z-index:1}
+table.map th.corner{left:0;z-index:3;color:var(--muted)}
+table.map td{color:#0b0f17;font-weight:600;cursor:cell}
+table.map .sel{outline:2px solid #fff;outline-offset:-2px}
+table.map .chg{box-shadow:inset 0 0 0 2px var(--warn)}
+table.map th.chg{color:var(--warn)}
+.romtools{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:12px}
+.romtools input{width:110px}
 body.lite *{transition:none!important;animation:none!important}
 body.lite .progress i{transition:none}
 @media(max-width:800px){.app{grid-template-columns:1fr}nav{flex-direction:row;overflow:auto}.brand,nav .foot{display:none}}
@@ -95,6 +116,7 @@ body.lite .progress i{transition:none}
     <a data-tab="scan">🔍 Диагностика <span class="badge" id="navBadge" style="display:none"></span></a>
     <a data-tab="live">📈 Датчики</a>
     <a data-tab="service">🛠 Сервис</a>
+    <a data-tab="rom">🧩 Прошивка</a>
     <a data-tab="update">⬆ Обновления и база</a>
     <a data-tab="log">📄 Журнал</a>
     <a data-tab="dev" id="navDev" style="display:none">👨‍💻 Разработчик</a>
@@ -220,6 +242,57 @@ body.lite .progress i{transition:none}
     </section>
 
     <!-- ОБНОВЛЕНИЯ -->
+    <section class="section" id="s-rom">
+      <input type="file" id="romFile" accept=".bin,.rom,.hex,.srf" style="display:none" onchange="romOpen(this.files[0])">
+      <div id="romEmpty" class="grid g2">
+        <div class="card">
+          <h2>Редактор прошивки блока двигателя</h2>
+          <p class="muted">Откройте файл прошивки (.bin), прочитанный из блока через EcuFlash. Программа сама найдёт описание
+            таблиц по ID прошивки и покажет топливо, зажигание, наддув, холостой ход, ограничители и т. д.</p>
+          <button onclick="$('#romFile').click()">📂 Открыть файл прошивки</button>
+          <p class="muted" id="romDefsInfo" style="margin-bottom:0"></p>
+        </div>
+        <div class="card">
+          <h2>Как это безопасно</h2>
+          <ul class="muted" style="margin:0;padding-left:18px">
+            <li>Исходный файл не меняется. Его копия сразу сохраняется в папку программы.</li>
+            <li>Правки сохраняются в <b>новый</b> файл, контрольная сумма пересчитывается и проверяется.</li>
+            <li>Программа не даст сохранить, если меняются байты вне известных таблиц или исходная сумма неверна.</li>
+            <li>Записывать в блок — через EcuFlash (на Windows 10), только имея копию родной прошивки.</li>
+            <li>Меняйте понемногу и проверяйте журналом датчиков: ошибки в таблицах могут повредить двигатель.</li>
+          </ul>
+        </div>
+      </div>
+      <div id="romOpenBox" style="display:none">
+        <div class="card">
+          <div class="row" style="align-items:flex-start">
+            <div style="flex:1;min-width:260px">
+              <div style="font-size:18px;font-weight:700" id="romTitle">—</div>
+              <div class="muted" id="romSub" style="margin-top:2px"></div>
+              <div class="row" id="romTags" style="margin-top:8px;gap:6px"></div>
+            </div>
+            <div class="row">
+              <button class="ghost" onclick="$('#romFile').click()">📂 Открыть другой</button>
+              <button class="ghost" onclick="romRevertAll()">↺ Отменить все правки</button>
+              <button id="btnRomSave" onclick="romSave()">💾 Сохранить изменённую копию</button>
+            </div>
+          </div>
+          <div id="romDefPick" style="margin-top:10px"></div>
+        </div>
+        <div class="romwrap">
+          <div class="card romlist">
+            <input id="romSearch" placeholder="Поиск таблицы…" style="width:100%" oninput="romRenderList()">
+            <label class="muted" style="display:flex;gap:6px;align-items:center;margin:8px 2px;font-size:12px">
+              <input type="checkbox" id="romOnlyChg" onchange="romRenderList()" style="padding:0"> только изменённые</label>
+            <div id="romList"></div>
+          </div>
+          <div class="card" id="romTableCard">
+            <div class="empty">Выберите таблицу слева</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <section class="section" id="s-update">
       <div class="grid g2">
         <div class="card">
@@ -313,7 +386,7 @@ body.lite .progress i{transition:none}
 
 <script>
 const $ = s => document.querySelector(s);
-const TITLES = {connect:'Подключение', scan:'Диагностика', live:'Датчики', service:'Сервисные функции', update:'Обновления и база', log:'Журнал', dev:'Разработчик'};
+const TITLES = {rom:'Прошивка', connect:'Подключение', scan:'Диагностика', live:'Датчики', service:'Сервисные функции', update:'Обновления и база', log:'Журнал', dev:'Разработчик'};
 let connected = false, liveTimer = null, rec = false, samples = [], minmax = {}, lastLive = null;
 
 async function api(path, body){
@@ -338,6 +411,7 @@ document.querySelectorAll('nav a').forEach(a => a.onclick = () => {
   if (a.dataset.tab === 'update') loadUpdate();
   if (a.dataset.tab === 'service') loadService();
   if (a.dataset.tab === 'dev') loadDev();
+  if (a.dataset.tab === 'rom') romLoad();
   if (a.dataset.tab !== 'live' && liveTimer) toggleLive();
 });
 
@@ -792,6 +866,207 @@ loadDevices();
 loadSync();
 setTimeout(() => checkUpdate(false), 2500);
 api('/api/status').then(setStatus).catch(()=>{});
+
+// ---------- редактор прошивки ----------
+let ROM = null, romCur = null, romSel = {target:'data', cells:[]}, romAnchor = null, romDrag = false;
+function fmtC(f, v){
+  if (v === null || v === undefined) return '—';
+  const m = /%\.?(\d*)f/.exec(f || ''); const d = m ? (m[1] === '' ? 0 : +m[1]) : 2;
+  if (Math.abs(v) >= 1e7) return Number(v).toExponential(2);
+  return Number(v).toFixed(Math.min(d, 6));
+}
+async function romLoad(){
+  try { ROM = await api('/api/rom'); romRender(); } catch(e){ toast(e.message, true); }
+}
+function romOpen(file){
+  if (!file) return;
+  if (file.size > 4*1024*1024) return toast('Файл слишком большой для прошивки блока', true);
+  const rd = new FileReader();
+  rd.onload = async () => {
+    const b64 = rd.result.split(',')[1];
+    try { ROM = await api('/api/rom/open', {name:file.name, data:b64}); romCur = null; romRender(); toast('Открыт ' + file.name); }
+    catch(e){ toast(e.message, true); }
+    $('#romFile').value = '';
+  };
+  rd.readAsDataURL(file);
+}
+function romRender(){
+  $('#romDefsInfo').textContent = ROM ? ('Описаний прошивок: ' + ROM.defs_count +
+    (ROM.defs_sources.some(s => /EcuFlash/i.test(s.path) && s.count) ? ' (включая описания из EcuFlash)' : '')) : '';
+  if (!ROM || !ROM.open){ $('#romEmpty').style.display = ''; $('#romOpenBox').style.display = 'none'; return; }
+  $('#romEmpty').style.display = 'none'; $('#romOpenBox').style.display = '';
+  const i = ROM.info;
+  $('#romTitle').textContent = (i.xmlid || i.guess || 'Неизвестная прошивка') + (i.model ? ' — ' + i.model : '');
+  $('#romSub').textContent = [i.file, (i.size/1024) + ' КБ', i.year && ('год ' + i.year), i.market, i.transmission,
+    i.memmodel, i.ecuid && ('ECU ID ' + i.ecuid)].filter(Boolean).join(' · ');
+  const cs = i.checksum;
+  $('#romTags').innerHTML =
+    (cs.found ? (cs.ok_at_open ? '<span class="tag ok">Контрольная сумма исходника верна</span>'
+                               : '<span class="tag bad">Контрольная сумма исходника неверна</span>')
+              : '<span class="tag bad">Таблица контрольных сумм не найдена</span>') +
+    '<span class="tag">' + (i.changed_bytes ? 'Изменено байт: ' + i.changed_bytes : 'Без изменений') + '</span>' +
+    (i.archived ? '<span class="tag">Оригинал сохранён: data/roms/originals/' + esc(i.archived) + '</span>' : '');
+  $('#btnRomSave').disabled = !i.can_save || !i.changed_bytes;
+  $('#btnRomSave').title = i.can_save ? '' : i.why_not;
+  let pick = '';
+  if (!i.xmlid) pick = '<div class="notice">Описание для этой прошивки не найдено' + (i.guess ? ' (ID в файле: <b>' + esc(i.guess) + '</b>)' : '') +
+    '. Положите XML-описание EcuFlash в папку программы <b>data\\romdefs_custom</b> и нажмите ' +
+    '<button class="ghost" style="padding:4px 10px" onclick="romReload()">Перечитать описания</button></div>';
+  else if (i.candidates.length > 1) pick = '<div class="row muted">Подходят несколько описаний: <select id="romDefSel" onchange="romUseDef(this.value)">' +
+    i.candidates.map(c => '<option' + (c === i.xmlid ? ' selected' : '') + '>' + esc(c) + '</option>').join('') + '</select></div>';
+  if (!i.can_save && i.xmlid) pick += '<div class="notice" style="margin-top:8px">' + esc(i.why_not) + ' Таблицы можно смотреть, но сохранять изменения нельзя.</div>';
+  $('#romDefPick').innerHTML = pick;
+  romRenderList();
+}
+function romRenderList(){
+  if (!ROM || !ROM.open) return;
+  const q = ($('#romSearch').value || '').toLowerCase(), only = $('#romOnlyChg').checked;
+  const groups = {};
+  ROM.tables.forEach(t => {
+    if (q && !(t.name.toLowerCase().includes(q) || t.category_ru.toLowerCase().includes(q))) return;
+    if (only && !t.changed) return;
+    (groups[t.category_ru] = groups[t.category_ru] || []).push(t);
+  });
+  const keys = Object.keys(groups).sort();
+  $('#romList').innerHTML = keys.length ? keys.map(k => '<div class="cat">' + esc(k) + '</div>' + groups[k].map(t =>
+    '<div class="it' + (romCur && romCur.name === t.name ? ' sel' : '') + '" data-n="' + esc(t.name) + '">' +
+    (t.changed ? '<span class="chg"></span>' : '') + '<span>' + esc(t.name) + '</span><span class="ty">' + t.type + '</span></div>').join('')).join('')
+    : '<div class="muted" style="padding:10px">Ничего не найдено</div>';
+  $('#romList').querySelectorAll('.it').forEach(el => el.onclick = () => romShow(el.dataset.n));
+}
+async function romShow(name){
+  try { romCur = await api('/api/rom/table?name=' + encodeURIComponent(name)); romSel = {target:'data', cells:[]}; romRenderTable(); romRenderList(); }
+  catch(e){ toast(e.message, true); }
+}
+function heat(v, lo, hi){
+  if (v === null || hi === lo) return 'hsl(210,60%,70%)';
+  const t = Math.max(0, Math.min(1, (v - lo) / (hi - lo)));
+  return 'hsl(' + (220 - 220 * t) + ',75%,' + (68 - 8 * Math.abs(t - .5)) + '%)';
+}
+function same(a, b){ return a === b || (a !== null && b !== null && Math.abs(a - b) <= Math.max(1e-6, Math.abs(b) * 1e-6)); }
+function romRenderTable(){
+  const t = romCur, box = $('#romTableCard');
+  let h = '<h2 style="margin-bottom:4px">' + esc(t.name) + '</h2><div class="muted" style="font-size:13px">' + esc(t.category_ru) +
+    ' · ' + esc(t.units || 'без единиц') + ' · адрес ' + t.address + (t.min !== null && t.max !== null ? ' · рекомендуемо ' + t.min + '…' + t.max : '') + '</div>';
+  if (t.description) h += '<p class="muted" style="font-size:13px;margin:8px 0 0">' + esc(t.description) + '</p>';
+  if (t.states){
+    h += '<div class="romtools"><select id="romState">' + t.states.map(s => '<option' + (s === t.state ? ' selected' : '') + '>' + esc(s) + '</option>').join('') +
+      '</select><button onclick="romSetState()">Применить</button><button class="ghost" onclick="romRevertTable()">↺ Как было</button></div>' +
+      '<p class="muted">Сейчас: <b>' + esc(t.state || 'нестандартное значение (' + t.raw + ')') + '</b>' +
+      (t.state !== t.state_orig ? ' · в оригинале: ' + esc(t.state_orig || '—') : '') + '</p>';
+    box.innerHTML = h; return;
+  }
+  const flat = t.values.flat().filter(v => v !== null), lo = Math.min(...flat), hi = Math.max(...flat);
+  h += '<div class="romtools"><input id="romVal" placeholder="значение" onkeydown="if(event.key===\'Enter\')romApply(\'set\')">' +
+    '<button onclick="romApply(\'set\')" title="Задать значение выделенным ячейкам">= Задать</button>' +
+    '<button class="ghost" onclick="romApply(\'add\')" title="Прибавить (можно отрицательное)">± Прибавить</button>' +
+    '<button class="ghost" onclick="romApply(\'pct\')" title="Изменить на процент">% Процент</button>' +
+    '<button class="ghost" onclick="romSelAll()">Выделить всё</button>' +
+    '<button class="ghost" onclick="romRevertTable()">↺ Как было</button>' +
+    '<span class="muted" id="romSelInfo" style="font-size:12px"></span></div>';
+  const xs = t.x && t.cols > 1 ? t.x : null, ys = t.y && t.y.values.length ? t.y : null;
+  h += '<div class="mapbox"><table class="map"><tr><th class="corner">' + esc(ys ? ys.name : '') + (xs ? ' \\ ' + esc(xs.name) : '') + '</th>';
+  for (let c = 0; c < t.cols; c++){
+    const v = xs ? xs.values[c] : null, ch = xs && !xs.static && !same(v, xs.orig[c]);
+    h += '<th data-t="x" data-c="' + c + '" class="' + (ch ? 'chg' : '') + '"' + (ch ? ' title="было ' + fmtC(xs.format, xs.orig[c]) + '"' : '') + '>' +
+      (xs ? (xs.static ? esc(v) : fmtC(xs.format, v)) : (t.cols === 1 ? esc(t.units || 'Значение') : c)) + '</th>';
+  }
+  h += '</tr>';
+  for (let r = 0; r < t.rows; r++){
+    const yv = ys ? ys.values[r] : null, ych = ys && !ys.static && !same(yv, ys.orig[r]);
+    h += '<tr><th class="ylab' + (ych ? ' chg' : '') + '" data-t="y" data-r="' + r + '"' + (ych ? ' title="было ' + fmtC(ys.format, ys.orig[r]) + '"' : '') + '>' +
+      (ys ? (ys.static ? esc(yv) : fmtC(ys.format, yv)) : '') + '</th>';
+    for (let c = 0; c < t.cols; c++){
+      const v = t.values[r][c], o = t.orig[r][c], ch = !same(v, o);
+      h += '<td data-r="' + r + '" data-c="' + c + '" class="' + (ch ? 'chg' : '') + '" style="background:' + heat(v, lo, hi) + '"' +
+        (ch ? ' title="было ' + fmtC(t.format, o) + '"' : '') + '>' + fmtC(t.format, v) + '</td>';
+    }
+    h += '</tr>';
+  }
+  h += '</table></div><p class="muted" style="font-size:12px">Клик — выбрать ячейку, Shift+клик или протянуть мышью — диапазон. ' +
+    'Клик по заголовку оси — правка оси. Жёлтая рамка — изменено (наведите, чтобы увидеть старое значение).</p>';
+  box.innerHTML = h;
+  box.querySelectorAll('td').forEach(td => {
+    td.onmousedown = e => { romDrag = true; romPick('data', +td.dataset.r, +td.dataset.c, e.shiftKey); };
+    td.onmouseenter = () => { if (romDrag) romPick('data', +td.dataset.r, +td.dataset.c, true); };
+  });
+  box.querySelectorAll('th[data-t]').forEach(th => th.onclick = e => {
+    if (th.dataset.t === 'x' && (!xs || xs.static)) return; if (th.dataset.t === 'y' && (!ys || ys.static)) return;
+    romPick(th.dataset.t, th.dataset.t === 'y' ? +th.dataset.r : 0, th.dataset.t === 'x' ? +th.dataset.c : 0, e.shiftKey);
+  });
+  romPaintSel();
+}
+document.addEventListener('mouseup', () => romDrag = false);
+function romPick(target, r, c, extend){
+  if (!extend || romSel.target !== target || !romAnchor){ romAnchor = [r, c]; }
+  const [r0, c0] = romAnchor, cells = [];
+  for (let i = Math.min(r0, r); i <= Math.max(r0, r); i++) for (let j = Math.min(c0, c); j <= Math.max(c0, c); j++) cells.push([i, j]);
+  romSel = {target, cells}; romPaintSel();
+}
+function romSelAll(){
+  const cells = []; for (let i = 0; i < romCur.rows; i++) for (let j = 0; j < romCur.cols; j++) cells.push([i, j]);
+  romSel = {target:'data', cells}; romAnchor = [0, 0]; romPaintSel();
+}
+function romPaintSel(){
+  const box = $('#romTableCard'); box.querySelectorAll('.sel').forEach(x => x.classList.remove('sel'));
+  romSel.cells.forEach(([r, c]) => {
+    const el = romSel.target === 'data' ? box.querySelector('td[data-r="' + r + '"][data-c="' + c + '"]')
+      : romSel.target === 'x' ? box.querySelector('th[data-t="x"][data-c="' + c + '"]') : box.querySelector('th[data-t="y"][data-r="' + r + '"]');
+    if (el) el.classList.add('sel');
+  });
+  const n = romSel.cells.length, inf = $('#romSelInfo');
+  if (inf) inf.textContent = n ? ('Выделено: ' + n + (romSel.target !== 'data' ? ' (ось ' + romSel.target.toUpperCase() + ')' : '')) : '';
+  if (n === 1 && $('#romVal')){
+    const [r, c] = romSel.cells[0], t = romCur;
+    const v = romSel.target === 'data' ? t.values[r][c] : romSel.target === 'x' ? t.x.values[c] : t.y.values[r];
+    $('#romVal').value = fmtC(romSel.target === 'data' ? t.format : (romSel.target === 'x' ? t.x.format : t.y.format), v);
+  }
+}
+async function romSend(body){
+  try {
+    const res = await api('/api/rom/set', body);
+    romCur = res.table; const keep = romSel; romRenderTable(); romSel = keep; romPaintSel();
+    ROM.info = res.info; ROM.tables.forEach(t => t.changed = res.changes.tables.includes(t.name)); romRender();
+    if (res.warnings.length) toast('Внимание: ' + res.warnings.join('; '), true);
+  } catch(e){ toast(e.message, true); }
+}
+function romApply(op){
+  if (!romSel.cells.length) return toast('Сначала выделите ячейки', true);
+  const v = parseFloat(String($('#romVal').value).replace(',', '.'));
+  if (isNaN(v)) return toast('Введите число', true);
+  if (op === 'pct' && Math.abs(v) > 30 && !confirm('Изменить сразу на ' + v + '%? Это очень много.')) return;
+  romSend({name:romCur.name, target:romSel.target, cells:romSel.cells, op, value:v});
+}
+function romSetState(){ romSend({name:romCur.name, target:'data', cells:[], op:'set', value:$('#romState').value}); }
+async function romRevertTable(){
+  try { const res = await api('/api/rom/revert', {name:romCur.name}); romCur = res.table; romRenderTable();
+        ROM.info = res.info; ROM.tables.forEach(t => t.changed = res.changes.tables.includes(t.name)); romRender(); }
+  catch(e){ toast(e.message, true); }
+}
+function romRevertAll(){
+  confirmBox('Отменить все правки?', 'Все таблицы вернутся к значениям из исходного файла.', 'Отменить правки', async () => {
+    try { await api('/api/rom/revert', {}); ROM = await api('/api/rom'); if (romCur) await romShow(romCur.name); romRender(); toast('Все правки отменены'); }
+    catch(e){ toast(e.message, true); }
+  });
+}
+async function romUseDef(x){ try { ROM = await api('/api/rom/def', {xmlid:x}); romCur = null; romRender(); $('#romTableCard').innerHTML = '<div class="empty">Выберите таблицу слева</div>'; } catch(e){ toast(e.message, true); } }
+async function romReload(){ try { ROM = await api('/api/rom/reload', {}); romRender(); toast('Описания перечитаны'); } catch(e){ toast(e.message, true); } }
+function romSave(){
+  const chg = ROM.tables.filter(t => t.changed).map(t => '<li>' + esc(t.name) + '</li>').join('');
+  confirmBox('Сохранить изменённую копию?', '<p>Изменены таблицы:</p><ul style="max-height:200px;overflow:auto">' + chg + '</ul>' +
+    '<p class="muted">Будет создан новый файл с пересчитанной контрольной суммой. Исходный файл не меняется. ' +
+    'Записывать в блок — через EcuFlash, только имея копию родной прошивки, с ноутбуком на зарядке и АКБ машины на зарядном устройстве.</p>',
+    'Сохранить', async () => {
+      try {
+        const r = await fetch('/api/rom/save');
+        if (!r.ok){ const j = await r.json(); throw new Error(j.error); }
+        const name = r.headers.get('X-Rom-Name') || 'rom_izm.bin', blob = await r.blob();
+        const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+        toast('Сохранено: ' + name + ' (в «Загрузки»; копия — в data/roms/saved)');
+      } catch(e){ toast(e.message, true); }
+    });
+}
 </script>
 </body>
 </html>

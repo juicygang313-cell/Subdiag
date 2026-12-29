@@ -38,7 +38,7 @@ New-Item -ItemType Directory -Force -Path $dest | Out-Null
 # общие настройки — копируем, только если их ещё нет; личные данные — не копируем никогда
 $keep = @('modules.json', 'dtc_custom.json', 'update_sources.json', 'sync.json')
 $personal = @('learned.json', 'service_backup.json', 'settings.json', 'kb_modules.json', 'kb_codes.json')
-robocopy $src $dest /E /NFL /NDL /NJH /NJS /NP /XD logs reports backup outbox share window python __pycache__ /XF $keep $personal install.bat install.ps1 | Out-Null
+robocopy $src $dest /E /NFL /NDL /NJH /NJS /NP /XD logs reports backup outbox share window python roms __pycache__ /XF $keep $personal install.bat install.ps1 | Out-Null
 foreach ($f in $keep) {
     $s = Join-Path $src "data\$f"; $d = Join-Path $dest "data\$f"
     if ((Test-Path $s) -and -not (Test-Path $d)) { Copy-Item $s $d }

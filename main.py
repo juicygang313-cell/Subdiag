@@ -78,6 +78,8 @@ class Handler(BaseHTTPRequestHandler):
             "/api/service/status": app.actuator_status,
             "/api/sync": app.sync_status,
             "/api/dev": app.sync.dev_overview,
+            "/api/rom": app.rom_state,
+            "/api/rom/table": lambda: app.rom_table(q.get("name", [""])[0]),
             "/api/log": lambda: {"lines": app.log.tail(int(q.get("tail", ["300"])[0])),
                                  "file": os.path.basename(app.log.path)},
         }
@@ -90,6 +92,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(400, {"error": str(e)})
             return self._send(200, text.encode("utf-8"), "text/plain; charset=utf-8",
                               {"Content-Disposition": "attachment; filename=log_%s.txt" % q.get("id", ["0"])[0]})
+        if url.path == "/api/rom/save":
+            try:
+                data, name = app.rom_build()
+            except Exception as e:
+                return self._send(400, {"error": str(e)})
+            return self._send(200, data, "application/octet-stream",
+                              {"Content-Disposition": "attachment; filename=%s" % name, "X-Rom-Name": name})
         if url.path == "/api/log/download":
             with open(app.log.path, "rb") as f:
                 return self._send(200, f.read(), "text/plain; charset=utf-8",
@@ -128,6 +137,12 @@ class Handler(BaseHTTPRequestHandler):
                                                                body.get("severity", "medium"),
                                                                body.get("checks", [])),
             "/api/share": app.make_share_zip,
+            "/api/rom/open": lambda: app.rom_open(body.get("name", ""), body.get("data", "")),
+            "/api/rom/def": lambda: app.rom_use_def(body["xmlid"]),
+            "/api/rom/reload": app.rom_reload_defs,
+            "/api/rom/set": lambda: app.rom_set(body["name"], body.get("target", "data"), body.get("cells", []),
+                                                body.get("op", "set"), body.get("value")),
+            "/api/rom/revert": lambda: app.rom_revert(body.get("name")),
         }
         if url.path in routes:
             return self._run(routes[url.path])
