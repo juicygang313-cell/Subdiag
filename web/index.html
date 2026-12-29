@@ -1,0 +1,797 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SubaruDiag</title>
+<link rel="icon" href="/icon.png">
+<style>
+:root{
+  --bg:#0a0e16; --panel:#111827; --panel2:#161f30; --line:#223047; --text:#e6edf7; --muted:#8a9bb5;
+  --accent:#2f7bff; --accent2:#58a6ff; --ok:#22c55e; --warn:#f5a524; --bad:#ef4444; --radius:14px;
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--text);
+  font:14px/1.45 "Segoe UI",system-ui,-apple-system,Roboto,sans-serif}
+button{font:inherit;cursor:pointer;border:0;border-radius:10px;padding:10px 16px;color:#fff;background:var(--accent);
+  transition:filter .15s,transform .05s}
+button:hover{filter:brightness(1.12)} button:active{transform:translateY(1px)}
+button:disabled{opacity:.45;cursor:not-allowed}
+button.ghost{background:transparent;border:1px solid var(--line);color:var(--text)}
+button.danger{background:var(--bad)}
+select,input{font:inherit;color:var(--text);background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:9px 12px}
+.app{display:grid;grid-template-columns:230px 1fr;height:100vh}
+nav{background:#0d1320;border-right:1px solid var(--line);padding:18px 12px;display:flex;flex-direction:column;gap:4px}
+.brand{display:flex;align-items:center;gap:10px;padding:4px 10px 18px;font-weight:700;font-size:17px;letter-spacing:.3px}
+.brand .dot{width:30px;height:30px;border-radius:9px;background:linear-gradient(135deg,var(--accent),#7c3aed);
+  display:grid;place-items:center;font-size:15px}
+nav a{display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:10px;color:var(--muted);text-decoration:none;cursor:pointer}
+nav a:hover{background:var(--panel)} nav a.active{background:var(--panel2);color:var(--text)}
+nav a .badge{margin-left:auto;background:var(--bad);color:#fff;border-radius:20px;padding:0 8px;font-size:12px}
+nav .foot{margin-top:auto;color:var(--muted);font-size:12px;padding:10px}
+main{overflow:auto;padding:0 28px 40px}
+header{position:sticky;top:0;z-index:5;background:linear-gradient(var(--bg) 80%,transparent);
+  display:flex;align-items:center;gap:14px;padding:18px 0 14px}
+header h1{font-size:20px;margin:0;font-weight:650}
+.chips{margin-left:auto;display:flex;gap:8px;flex-wrap:wrap}
+.chip{background:var(--panel);border:1px solid var(--line);border-radius:20px;padding:5px 12px;font-size:13px;color:var(--muted)}
+.chip b{color:var(--text);font-weight:600}
+.chip.on{border-color:#1d4d2e}.chip.on b{color:var(--ok)}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:18px}
+.grid{display:grid;gap:14px}
+.g2{grid-template-columns:repeat(auto-fit,minmax(320px,1fr))}
+.g4{grid-template-columns:repeat(auto-fit,minmax(170px,1fr))}
+.stat .k{color:var(--muted);font-size:12px;text-transform:uppercase;letter-spacing:.6px}
+.stat .v{font-size:28px;font-weight:700;margin-top:4px}
+.muted{color:var(--muted)} .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+h2{font-size:15px;margin:0 0 12px;font-weight:650}
+.section{display:none}.section.show{display:block}
+.progress{height:8px;background:var(--panel2);border-radius:8px;overflow:hidden;margin-top:12px}
+.progress i{display:block;height:100%;width:0;background:linear-gradient(90deg,var(--accent),var(--accent2));transition:width .3s}
+.module{margin-top:14px}
+.module .head{display:flex;align-items:center;gap:12px}
+.module .head .name{font-weight:650;font-size:15px}
+.tag{font-size:12px;border-radius:6px;padding:2px 8px;background:var(--panel2);color:var(--muted);border:1px solid var(--line)}
+.tag.ok{color:var(--ok);border-color:#1d4d2e}.tag.bad{color:var(--bad);border-color:#5b2323}
+.dtc{display:grid;grid-template-columns:6px 1fr;gap:12px;background:var(--panel2);border-radius:12px;margin-top:10px;overflow:hidden}
+.dtc .bar{background:var(--warn)} .dtc.high .bar{background:var(--bad)} .dtc.low .bar{background:var(--accent2)}
+.dtc .body{padding:12px 14px 12px 0}
+.dtc .top{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.dtc .code{font:700 16px/1 Consolas,monospace;letter-spacing:.5px}
+.dtc ul{margin:8px 0 0;padding-left:18px;color:var(--muted)}
+.dtc details summary{cursor:pointer;color:var(--accent2);margin-top:6px;font-size:13px}
+.gauges{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:14px}
+.gauge{text-align:center;padding:14px 10px}
+.gauge svg{width:100%;max-width:170px}
+.gauge .val{font-size:24px;font-weight:700;margin-top:-34px}
+.gauge .lbl{color:var(--muted);font-size:12px;margin-top:6px}
+table{width:100%;border-collapse:collapse}
+th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--line)}
+th{color:var(--muted);font-weight:500;font-size:12px;text-transform:uppercase;letter-spacing:.5px}
+td.num{font-variant-numeric:tabular-nums;font-weight:600}
+pre.log{background:#070a10;border:1px solid var(--line);border-radius:12px;padding:14px;max-height:65vh;overflow:auto;
+  font:12px/1.5 Consolas,monospace;color:#b9c6da;white-space:pre-wrap}
+.notice{border-left:3px solid var(--warn);background:#1c170c;padding:12px 14px;border-radius:10px;color:#f0d9a8}
+.notice.info{border-color:var(--accent);background:#0d1a2e;color:#bcd3f5}
+.empty{padding:40px;text-align:center;color:var(--muted)}
+.modal{position:fixed;inset:0;background:rgba(0,0,0,.6);display:none;place-items:center;z-index:20}
+.modal.show{display:grid}
+.modal .card{max-width:520px;width:92%}
+.toast{position:fixed;right:20px;bottom:20px;background:var(--panel2);border:1px solid var(--line);padding:12px 16px;
+  border-radius:12px;display:none;max-width:420px;z-index:30}
+.spin{width:16px;height:16px;border:2px solid #fff6;border-top-color:#fff;border-radius:50%;display:inline-block;
+  animation:s 1s linear infinite;vertical-align:-3px}
+@keyframes s{to{transform:rotate(360deg)}}
+body.lite *{transition:none!important;animation:none!important}
+body.lite .progress i{transition:none}
+@media(max-width:800px){.app{grid-template-columns:1fr}nav{flex-direction:row;overflow:auto}.brand,nav .foot{display:none}}
+</style>
+</head>
+<body>
+<div class="app">
+  <nav>
+    <div class="brand"><img src="/icon.png" width="30" height="30" style="border-radius:8px">SubaruDiag</div>
+    <a data-tab="connect" class="active">🔌 Подключение</a>
+    <a data-tab="scan">🔍 Диагностика <span class="badge" id="navBadge" style="display:none"></span></a>
+    <a data-tab="live">📈 Датчики</a>
+    <a data-tab="service">🛠 Сервис</a>
+    <a data-tab="update">⬆ Обновления и база</a>
+    <a data-tab="log">📄 Журнал</a>
+    <a data-tab="dev" id="navDev" style="display:none">👨‍💻 Разработчик</a>
+    <div class="foot">Версия <span id="appVer">—</span><br><span id="defsInfo"></span></div>
+  </nav>
+  <main>
+    <header>
+      <h1 id="title">Подключение</h1>
+      <div class="chips">
+        <span class="chip" id="chipConn">Адаптер: <b>нет</b></span>
+        <span class="chip" id="chipVolt">АКБ: <b>—</b></span>
+        <span class="chip" id="chipVin">VIN: <b>—</b></span>
+      </div>
+    </header>
+
+    <div id="updBanner" class="notice info" style="display:none;margin-bottom:14px;align-items:center;gap:12px">
+      <div style="flex:1"><b>Доступна новая версия <span id="updVer"></span></b><div id="updNotes" style="font-size:13px;margin-top:2px"></div></div>
+      <button id="btnUpdNow" onclick="doUpdate()">Обновить сейчас</button>
+      <button class="ghost" onclick="$('#updBanner').style.display='none'">Позже</button>
+    </div>
+
+    <!-- ПОДКЛЮЧЕНИЕ -->
+    <section class="section show" id="s-connect">
+      <div class="grid g2">
+        <div class="card">
+          <h2>Адаптер</h2>
+          <div class="row">
+            <select id="devices" style="flex:1;min-width:240px"></select>
+            <button class="ghost" onclick="loadDevices()">Обновить</button>
+          </div>
+          <div class="row" style="margin-top:14px">
+            <button id="btnConnect" onclick="connect()">Подключиться</button>
+            <button class="ghost" id="btnDisconnect" onclick="disconnect()" disabled>Отключиться</button>
+          </div>
+          <p class="muted" id="pyInfo" style="margin-bottom:0"></p>
+          <label class="muted" style="display:flex;gap:8px;align-items:center;margin-top:10px">
+            <input type="checkbox" id="liteOn" onchange="setLite(this.checked)" style="padding:0">
+            Лёгкий режим для слабых компьютеров (реже обновляет датчики, без анимаций и приборов)</label>
+        </div>
+        <div class="card">
+          <h2>Перед подключением</h2>
+          <ol class="muted" style="margin:0;padding-left:18px">
+            <li>Кабель в разъём OBD2 (под рулём слева) и в USB ноутбука.</li>
+            <li>Зажигание включено, двигатель заглушен (для датчиков можно завести).</li>
+            <li>Аккумулятор не ниже 12 В. При долгой работе — подключите зарядку.</li>
+            <li>Без машины выберите «Симулятор», чтобы посмотреть программу.</li>
+          </ol>
+          <div class="notice info" style="margin-top:12px">Поддерживаются адаптеры J2534 (OpenPort 2.0, Godiag, Mongoose и др.), ELM327 / vLinker / OBDLink по USB, Bluetooth (COM-порт) и Wi-Fi. Лучший результат — J2534: ELM327 медленнее и не видит блоки на K-line.</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ДИАГНОСТИКА -->
+    <section class="section" id="s-scan">
+      <div class="card">
+        <div class="row">
+          <div style="flex:1">
+            <h2 style="margin:0">Полное сканирование</h2>
+            <div class="muted">Ошибки двигателя и АКПП по OBD-II, затем поиск всех блоков на шине CAN и чтение их ошибок.</div>
+          </div>
+          <button id="btnScan" onclick="startScan()">Сканировать</button>
+        </div>
+        <div id="scanProg" style="display:none">
+          <div class="progress"><i id="progBar"></i></div>
+          <div class="muted" style="margin-top:8px" id="progText"></div>
+        </div>
+      </div>
+      <div class="grid g4" style="margin-top:14px" id="summary"></div>
+      <div id="modules"></div>
+    </section>
+
+    <!-- ДАТЧИКИ -->
+    <section class="section" id="s-live">
+      <div class="card">
+        <div class="row">
+          <button id="btnLive" onclick="toggleLive()">▶ Запустить</button>
+          <button class="ghost" id="btnRec" onclick="toggleRec()">● Запись</button>
+          <button class="ghost" onclick="saveCsv()">Сохранить CSV</button>
+          <label class="muted" style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="ssmOn" checked style="padding:0"> Заводские датчики Subaru</label>
+          <input id="filter" placeholder="Поиск датчика…" oninput="renderTable()" style="flex:1;min-width:180px">
+          <span class="muted" id="liveInfo"></span>
+        </div>
+      </div>
+      <div class="gauges" id="gauges" style="margin-top:14px"></div>
+      <div class="card" style="margin-top:14px;padding:6px 8px">
+        <table><thead><tr><th>Блок</th><th>Датчик</th><th>Значение</th><th>Мин</th><th>Макс</th><th>Ед.</th></tr></thead>
+          <tbody id="liveTable"><tr><td colspan="6" class="empty">Нажмите «Запустить»</td></tr></tbody></table>
+      </div>
+    </section>
+
+    <!-- СЕРВИС -->
+    <section class="section" id="s-service">
+      <div class="card">
+        <div class="row">
+          <select id="svcUnit" onchange="loadService()"><option value="7E0">Двигатель</option><option value="7E1">АКПП</option></select>
+          <button class="ghost" onclick="loadService()">Проверить условия</button>
+          <span class="muted" id="svcEcu"></span>
+          <button class="danger" style="margin-left:auto" onclick="stopAct()">■ СТОП всех механизмов</button>
+        </div>
+        <div id="simCtl" class="row" style="margin-top:12px;display:none">
+          <span class="muted">Симулятор:</span>
+          <label class="muted"><input type="checkbox" id="simEngine" onchange="simSet()"> двигатель заведён</label>
+          <label class="muted"><input type="checkbox" id="simTM" checked onchange="simSet()"> тестовый разъём</label>
+        </div>
+      </div>
+      <div class="grid g2" style="margin-top:14px">
+        <div class="card"><h2>Условия безопасности</h2><div id="svcCond" class="muted">Подключите адаптер</div>
+          <div class="notice info" style="margin-top:12px">Программа проверяет эти условия перед каждой командой и <b>во время</b> теста — раз в секунду. Если что-то нарушится (завели двигатель, отключили разъём, упало напряжение, закрыли окно программы), механизм сразу выключается.</div>
+        </div>
+        <div class="card"><h2>Что ещё нужно знать</h2>
+          <ul class="muted" style="margin:0;padding-left:18px">
+            <li><b>Тесты механизмов</b> включают реле и клапаны на 1–30 с — по одному. Нужен зелёный тестовый разъём под рулём (как у дилера), двигатель заглушен.</li>
+            <li><b>Регулировки</b> — только заводские пределы. Исходное значение сохраняется навсегда, после записи блок перечитывается. Если значение не совпало — откат.</li>
+            <li><b>Прокачка ABS, калибровки VDC и подушек</b> — для этих блоков нет открытых данных. Появятся после записи обмена дилерского сканера (см. «Журнал»).</li>
+          </ul></div>
+      </div>
+      <div class="card" style="margin-top:14px"><h2>Тесты исполнительных механизмов</h2>
+        <div class="row" style="margin-bottom:10px"><span class="muted">Длительность:</span>
+          <input type="range" id="actSec" min="1" max="30" value="10" oninput="$('#actSecV').textContent=this.value+' с'"><span id="actSecV">10 с</span></div>
+        <div id="actList" class="muted">—</div>
+      </div>
+      <div class="card" style="margin-top:14px"><h2>Регулировки</h2><div id="adjList" class="muted">—</div></div>
+    </section>
+
+    <!-- ОБНОВЛЕНИЯ -->
+    <section class="section" id="s-update">
+      <div class="grid g2">
+        <div class="card">
+          <h2>База заводских данных Subaru</h2>
+          <div id="updInfo" class="muted">—</div>
+          <div class="row" style="margin-top:14px"><button onclick="updDefs()" id="btnUpdDefs">Обновить базы из интернета</button></div>
+          <pre class="log" id="updReport" style="display:none;margin-top:12px;max-height:200px"></pre>
+        </div>
+        <div class="card">
+          <h2>Обновление программы</h2>
+          <div class="muted">Установлена версия <b id="curVer" style="color:var(--text)">—</b>. <span id="updState"></span></div>
+          <div class="row" style="margin-top:12px"><button onclick="checkUpdate(true)">Проверить обновления</button></div>
+          <details style="margin-top:12px"><summary class="muted" style="cursor:pointer">Репозиторий GitHub (для разработчика)</summary>
+            <div class="row" style="margin-top:10px"><input id="repo" placeholder="имя/SubaruDiag" style="flex:1">
+              <input id="branch" placeholder="main" style="width:110px"><button class="ghost" onclick="saveRepo()">Сохранить</button></div>
+            <div class="muted" style="font-size:12px;margin-top:6px">Программа берёт отсюда version.json и новую версию. Ваши названия блоков, расшифровки, история и ключи при обновлении сохраняются.</div>
+          </details>
+        </div>
+      </div>
+      <div class="card" style="margin-top:14px">
+        <h2>Общая база</h2>
+        <div id="syncInfo" class="muted">—</div>
+        <label class="muted" style="display:flex;gap:8px;align-items:center;margin-top:10px">
+          <input type="checkbox" id="syncOn" onchange="setConsent(this.checked)" style="padding:0">
+          Отправлять отчёты о сканах разработчику (без полного VIN — только модель и год)</label>
+        <div class="grid g2" style="margin-top:14px">
+          <div>
+            <div class="muted" style="margin-bottom:6px">Отправить журнал этого сеанса — если что-то работает не так:</div>
+            <div class="row"><input id="logNote" placeholder="Что случилось (необязательно)" style="flex:1"><button onclick="sendLog()">Отправить журнал</button></div>
+          </div>
+          <div>
+            <div class="muted" style="margin-bottom:6px">Написать разработчику:</div>
+            <textarea id="fbMsg" rows="2" placeholder="Сообщение" style="width:100%;font:inherit;color:var(--text);background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:9px 12px"></textarea>
+            <div class="row" style="margin-top:6px"><input id="fbContact" placeholder="Телефон или Telegram (необязательно)" style="flex:1"><button onclick="sendFb()">Отправить</button></div>
+          </div>
+        </div>
+        <details style="margin-top:14px"><summary class="muted" style="cursor:pointer">Настройка базы (для разработчика)</summary>
+          <div class="row" style="margin-top:10px"><input id="sbUrl" placeholder="https://xxxx.supabase.co" style="flex:1"></div>
+          <div class="row" style="margin-top:8px"><input id="sbKey" placeholder="Publishable key (sb_publishable_…)" style="flex:1"></div>
+          <div class="row" style="margin-top:8px"><input id="sbDev" type="password" placeholder="Secret key (sb_secret_…) — только на своём ноутбуке" style="flex:1"></div>
+          <div class="row" style="margin-top:8px"><button onclick="saveSync()">Сохранить</button>
+            <span class="muted" style="font-size:12px">Секретный ключ хранится вне папки программы и в архив для передачи не попадает.</span></div>
+        </details>
+      </div>
+      <div class="card" style="margin-top:14px">
+        <h2>Чему программа научилась</h2>
+        <div id="learned" class="muted">—</div>
+      </div>
+    </section>
+
+    <!-- РАЗРАБОТЧИК -->
+    <section class="section" id="s-dev">
+      <div class="card"><div class="row">
+        <div style="flex:1" id="devStats" class="muted">—</div>
+        <button class="ghost" onclick="loadDev()">Обновить</button>
+        <button onclick="makeShare()">Собрать архив для передачи</button>
+      </div></div>
+      <div class="card" style="margin-top:14px"><h2>Коды без расшифровки</h2><div id="devUnknown" class="muted">—</div></div>
+      <div class="card" style="margin-top:14px"><h2>Блоки</h2><div id="devModules" class="muted">—</div></div>
+      <div class="grid g2" style="margin-top:14px">
+        <div class="card"><h2>Сообщения</h2><div id="devFb" class="muted">—</div></div>
+        <div class="card"><h2>Журналы от пользователей</h2><div id="devLogs" class="muted">—</div></div>
+      </div>
+      <div class="card" style="margin-top:14px"><h2>Последние сканы</h2><div id="devScans" class="muted">—</div></div>
+    </section>
+
+    <!-- ЖУРНАЛ -->
+    <section class="section" id="s-log">
+      <div class="card">
+        <div class="row" style="margin-bottom:12px">
+          <h2 style="margin:0;flex:1">Журнал обмена с машиной</h2>
+          <button class="ghost" onclick="loadLog()">Обновить</button>
+          <button onclick="location.href='/api/log/download'">Скачать файл</button>
+        </div>
+        <div class="notice info" style="margin-bottom:12px">Этот файл нужен, чтобы добавить в программу новые блоки и датчики. Пришлите его разработчику после сеанса на машине.</div>
+        <pre class="log" id="log">—</pre>
+      </div>
+    </section>
+  </main>
+</div>
+
+<div class="modal" id="modal"><div class="card">
+  <h2 id="mTitle">Стереть ошибки?</h2>
+  <div id="mText"></div>
+  <div class="row" style="justify-content:flex-end;margin-top:16px">
+    <button class="ghost" onclick="closeModal()">Отмена</button>
+    <button class="danger" id="mOk">Стереть</button>
+  </div>
+</div></div>
+<div class="toast" id="toast"></div>
+
+<script>
+const $ = s => document.querySelector(s);
+const TITLES = {connect:'Подключение', scan:'Диагностика', live:'Датчики', service:'Сервисные функции', update:'Обновления и база', log:'Журнал', dev:'Разработчик'};
+let connected = false, liveTimer = null, rec = false, samples = [], minmax = {}, lastLive = null;
+
+async function api(path, body){
+  const r = await fetch(path, body === undefined ? {} :
+    {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
+  const j = await r.json();
+  if (!r.ok || j.error) throw new Error(j.error || r.statusText);
+  return j;
+}
+function toast(msg, bad){
+  const t = $('#toast'); t.textContent = msg; t.style.display = 'block';
+  t.style.borderColor = bad ? 'var(--bad)' : 'var(--line)';
+  clearTimeout(t._h); t._h = setTimeout(()=> t.style.display='none', 5000);
+}
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+document.querySelectorAll('nav a').forEach(a => a.onclick = () => {
+  document.querySelectorAll('nav a').forEach(x => x.classList.remove('active')); a.classList.add('active');
+  document.querySelectorAll('.section').forEach(x => x.classList.remove('show'));
+  $('#s-' + a.dataset.tab).classList.add('show'); $('#title').textContent = TITLES[a.dataset.tab];
+  if (a.dataset.tab === 'log') loadLog();
+  if (a.dataset.tab === 'update') loadUpdate();
+  if (a.dataset.tab === 'service') loadService();
+  if (a.dataset.tab === 'dev') loadDev();
+  if (a.dataset.tab !== 'live' && liveTimer) toggleLive();
+});
+
+async function loadDevices(){
+  try{
+    const d = await api('/api/devices');
+    $('#devices').innerHTML = d.devices.map(x => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join('');
+    const real = d.devices.length - 1;
+    $('#pyInfo').textContent = `Python ${d.python_bits}-бит · найдено адаптеров J2534: ${real}` +
+      (real ? '' : ' — установите драйвер адаптера и нажмите «Обновить»');
+  }catch(e){ toast(e.message, true) }
+}
+function setStatus(s){
+  connected = s.connected;
+  $('#chipConn').innerHTML = 'Адаптер: <b>' + (s.connected ? esc(s.device.split('\\').pop()) : 'нет') + '</b>';
+  $('#chipConn').classList.toggle('on', s.connected);
+  $('#chipVolt').innerHTML = 'АКБ: <b>' + (s.voltage ? s.voltage + ' В' : '—') + '</b>';
+  $('#chipVolt').classList.toggle('on', !!s.voltage && s.voltage >= 12);
+  if (s.vin) $('#chipVin').innerHTML = 'VIN: <b>' + esc(s.vin) + '</b>';
+  $('#btnConnect').disabled = s.connected; $('#btnDisconnect').disabled = !s.connected;
+  if (s.defs) $('#defsInfo').textContent = 'База Subaru: v' + s.defs_version;
+  if (s.connected && s.slow && !window._slowWarned){ window._slowWarned = true;
+    toast('Адаптер ELM327: всё работает, но медленнее. Полный скан может занять 1–2 минуты.'); }
+}
+async function connect(){
+  const b = $('#btnConnect'); b.innerHTML = '<span class="spin"></span> Подключение…';
+  try{ setStatus(await api('/api/connect', {device: $('#devices').value})); toast('Подключено'); }
+  catch(e){ toast(e.message, true); }
+  b.textContent = 'Подключиться';
+}
+async function disconnect(){
+  if (liveTimer) toggleLive();
+  try{ setStatus(await api('/api/disconnect', {})); }catch(e){ toast(e.message, true) }
+}
+setInterval(() => fetch('/api/ping').catch(()=>{}), 5000);
+setInterval(async () => { if (connected && !liveTimer){ try{ setStatus(await api('/api/status')) }catch(e){} } }, 5000);
+
+// ---------- Диагностика ----------
+async function startScan(){
+  if (!connected) return toast('Сначала подключите адаптер', true);
+  $('#btnScan').disabled = true; $('#scanProg').style.display = 'block';
+  try{ await api('/api/scan', {}); }catch(e){ toast(e.message, true); $('#btnScan').disabled = false; return; }
+  const poll = async () => {
+    const s = await api('/api/scan');
+    $('#progBar').style.width = s.progress + '%'; $('#progText').textContent = s.step;
+    if (s.running) return setTimeout(poll, 400);
+    $('#btnScan').disabled = false;
+    if (s.error) return toast(s.error, true);
+    renderScan(s.result);
+    if (s.result.ask_consent) askConsent();
+  };
+  poll();
+}
+const SEV = {high:'Серьёзно', medium:'Средне', low:'Не срочно'};
+function isSafety(m){ return /подушк|srs|airbag|abs|vdc/i.test(m.name) }
+function renderScan(r){
+  if (r.vin) $('#chipVin').innerHTML = 'VIN: <b>' + esc(r.vin) + '</b>';
+  const bad = r.modules.filter(m => m.codes.length).length;
+  $('#summary').innerHTML = [
+    ['Блоков найдено', r.modules.length], ['Ошибок всего', r.total_codes],
+    ['Блоков с ошибками', bad], ['Напряжение', r.voltage ? r.voltage + ' В' : '—']
+  ].map(([k,v]) => `<div class="card stat"><div class="k">${k}</div><div class="v">${v}</div></div>`).join('');
+  $('#navBadge').style.display = r.total_codes ? 'inline' : 'none'; $('#navBadge').textContent = r.total_codes;
+  if (!r.modules.length){
+    $('#modules').innerHTML = '<div class="card empty" style="margin-top:14px">Ни один блок не ответил. Проверьте зажигание и кабель.</div>';
+    return;
+  }
+  $('#modules').innerHTML = r.modules.map(m => `
+    <div class="card module">
+      <div class="head">
+        <div style="flex:1"><div class="name">${esc(m.name)} ${m.new ? '<span class="tag" style="color:var(--accent2)">новый блок</span>' : ''}
+            <a style="cursor:pointer;color:var(--muted);font-size:13px" title="Переименовать" onclick="renameModule('${m.id}', ${esc(JSON.stringify(m.name))})">✎</a></div>
+          <div class="muted" style="font-size:12px">Адрес 0x${m.id} · ${esc(m.protocol)}${m.ecu_id ? ' · ECU ID ' + esc(m.ecu_id) : ''}${m.mil ? ' · <span style="color:var(--warn)">Check Engine горит</span>' : ''}</div>
+          ${m.note ? `<div class="muted" style="font-size:12px;color:var(--warn)">${esc(m.note)}</div>` : ''}</div>
+        <span class="tag ${m.codes.length ? 'bad' : 'ok'}">${m.codes.length ? m.codes.length + ' ош.' : 'Ошибок нет'}</span>
+        ${m.codes.length ? `<button class="ghost" onclick="askClear(${esc(JSON.stringify({id:m.id,name:m.name}))})">Стереть</button>` : ''}
+        ${m.ssm ? `<button class="ghost" title="Ошибки + обученные значения ЭБУ" onclick="askReset(${esc(JSON.stringify({id:m.id,name:m.name}))})">Сброс памяти</button>` : ''}
+      </div>
+      ${m.codes.map(c => dtcCard(c)).join('')}
+    </div>`).join('') +
+    `<p class="muted" style="margin-top:14px">Отчёт сохранён: reports/${esc(r.report)}</p>`;
+}
+function dtcCard(c){
+  return `<div class="dtc ${c.severity}"><div class="bar"></div><div class="body">
+    <div class="top"><span class="code">${esc(c.code)}</span>
+      <span class="tag">${esc(c.kind)}</span><span class="tag">${SEV[c.severity] || ''}</span>
+      ${c.source ? `<span class="tag" title="Откуда получен код">${esc(c.source)}</span>` : ''}
+      ${c.known ? '' : '<span class="tag">нет в базе</span>'}</div>
+    <div style="margin-top:6px">${esc(c.title)}</div>
+    <details><summary>Что проверить</summary><ul>${c.checks.map(x => `<li>${esc(x)}</li>`).join('')}</ul></details>
+  </div></div>`;
+}
+function askClear(m){
+  const safety = isSafety(m);
+  $('#mTitle').textContent = 'Стереть ошибки: ' + m.name + '?';
+  $('#mText').innerHTML = `
+    <p>Перед стиранием программа сохранит копию кодов в папку reports.</p>
+    <div class="notice">Стирание не ремонтирует машину. Если причина не устранена, ошибка вернётся.</div>
+    ${safety ? '<div class="notice" style="margin-top:10px;border-color:var(--bad);background:#220d0d;color:#f5b8b8"><b>Блок безопасности.</b> Не стирайте ошибки подушек и ABS, пока неисправность не устранена: система может не сработать при аварии.</div>' : ''}
+    <p class="muted">Зажигание должно быть включено, двигатель заглушен.</p>`;
+  $('#mOk').textContent = 'Стереть';
+  $('.modal .ghost').onclick = closeModal;
+  $('#mOk').onclick = () => doClear(m, '/api/clear');
+  $('#modal').classList.add('show');
+}
+async function renameModule(id, old){
+  const n = prompt('Название блока 0x' + id + ' (например, ABS / VDC):', old.includes('имя не задано') ? '' : old);
+  if (!n) return;
+  try{ await api('/api/name', {module:id, name:n}); toast('Сохранено. Имя появится при следующем скане.');
+       document.querySelectorAll('.module .name').forEach(()=>{}); }catch(e){ toast(e.message, true) }
+}
+function askReset(m){
+  $('#mTitle').textContent = 'Сброс памяти: ' + m.name + '?';
+  $('#mText').innerHTML = `
+    <p>Заводская команда Subaru (как у дилера): стирает ошибки <b>и обученные значения</b> блока — коррекции топлива, холостой ход, адаптации АКПП.</p>
+    <div class="notice">После сброса двигатель может пару поездок работать неровно на холостых, а АКПП — переключаться резче, пока блок заново обучится. Это нормально.</div>
+    <p class="muted">Копия кодов сохранится в reports. Зажигание включено, двигатель заглушен.</p>`;
+  $('#mOk').textContent = 'Сбросить';
+  $('.modal .ghost').onclick = closeModal;
+  $('#mOk').onclick = () => doClear(m, '/api/ssm_clear');
+  $('#modal').classList.add('show');
+}
+function closeModal(){ $('#modal').classList.remove('show') }
+async function doClear(m, path){
+  closeModal(); toast('Выполняю…');
+  try{
+    const r = await api(path, {module: m.id});
+    const perm = r.remaining.filter(c => c.kind.includes('Постоянная')).length;
+    if (r.remaining.length && perm === r.remaining.length)
+      toast(`Ошибки стёрты. Осталось постоянных: ${perm} — они уходят сами после нескольких поездок без неисправности. Копия: ${r.backup}`);
+    else if (r.remaining.length)
+      toast(`Осталось ошибок: ${r.remaining.length}. Неисправность, вероятно, всё ещё есть. Копия: ${r.backup}`, true);
+    else toast(`Ошибки стёрты. Копия: ${r.backup}`);
+    startScan();
+  }catch(e){ toast(e.message, true) }
+}
+
+// ---------- Датчики ----------
+function toggleLive(){
+  if (liveTimer){ clearTimeout(liveTimer); liveTimer = null; $('#btnLive').textContent = '▶ Запустить'; return; }
+  if (!connected) return toast('Сначала подключите адаптер', true);
+  $('#btnLive').textContent = '■ Остановить';
+  const tick = async () => {
+    const t0 = performance.now();
+    try{
+      lastLive = await api('/api/live?ssm=' + ($('#ssmOn').checked ? 1 : 0));
+      for (const e of lastLive.ecus) for (const v of e.values){
+        if (typeof v.value !== 'number') continue;
+        const k = e.id + v.pid, mm = minmax[k] || (minmax[k] = {min:v.value, max:v.value});
+        mm.min = Math.min(mm.min, v.value); mm.max = Math.max(mm.max, v.value);
+      }
+      if (rec) samples.push(lastLive);
+      if (lite) $('#gauges').innerHTML = ''; else renderGauges();
+      renderTable();
+      $('#liveInfo').textContent = `обновление ${Math.round(performance.now() - t0)} мс` + (rec ? ` · записано ${samples.length}` : '');
+    }catch(e){ toast(e.message, true); }
+    if (liveTimer) liveTimer = setTimeout(tick, lite ? 1200 : 300);
+  };
+  liveTimer = setTimeout(tick, 0);
+}
+function arc(frac){
+  const a0 = Math.PI * 0.8, a1 = Math.PI * 2.2, a = a0 + (a1 - a0) * Math.max(0, Math.min(1, frac));
+  const p = t => [60 + 48 * Math.cos(t), 60 + 48 * Math.sin(t)];
+  const [x0,y0] = p(a0), [x1,y1] = p(a);
+  return `M${x0} ${y0} A48 48 0 ${a - a0 > Math.PI ? 1 : 0} 1 ${x1} ${y1}`;
+}
+function renderGauges(){
+  const g = [], seen = new Set();
+  for (const e of lastLive.ecus) for (const v of e.values)
+    if (v.range && !seen.has(v.pid)){ seen.add(v.pid); g.push(v); }
+  $('#gauges').innerHTML = g.map(v => {
+    const f = (v.value - v.range[0]) / (v.range[1] - v.range[0]);
+    const col = gaugeColor(v);
+    return `<div class="card gauge"><svg viewBox="0 0 120 100">
+      <path d="${arc(1)}" stroke="#223047" stroke-width="9" fill="none" stroke-linecap="round"/>
+      <path d="${arc(f)}" stroke="${col}" stroke-width="9" fill="none" stroke-linecap="round"/></svg>
+      <div class="val">${fmt(v.value)}</div><div class="lbl">${esc(v.name)}, ${esc(v.unit)}</div></div>`;
+  }).join('');
+}
+function gaugeColor(v){
+  const x = v.value;
+  if (v.pid === '0C') return x > 6500 ? 'var(--bad)' : x > 5500 ? 'var(--warn)' : 'var(--accent2)';
+  if (v.pid === '05') return x > 110 ? 'var(--bad)' : x > 100 ? 'var(--warn)' : 'var(--accent2)';
+  if (v.pid === '42') return (x < 11.8 || x > 15.2) ? 'var(--bad)' : (x < 12.4 || x > 14.8) ? 'var(--warn)' : 'var(--ok)';
+  return 'var(--accent2)';
+}
+const fmt = v => typeof v === 'number' ? (Math.abs(v) >= 100 ? Math.round(v) : Math.round(v * 10) / 10) : v;
+function renderTable(){
+  if (!lastLive) return;
+  const q = $('#filter').value.toLowerCase(), rows = [];
+  for (const e of lastLive.ecus) for (const v of e.values){
+    if (q && !(v.name.toLowerCase().includes(q) || e.name.toLowerCase().includes(q))) continue;
+    const mm = minmax[e.id + v.pid];
+    rows.push(`<tr><td class="muted">${esc(e.name)}</td><td>${esc(v.name)}</td><td class="num">${esc(fmt(v.value))}</td>
+      <td class="muted">${mm ? fmt(mm.min) : ''}</td><td class="muted">${mm ? fmt(mm.max) : ''}</td><td class="muted">${esc(v.unit)}</td></tr>`);
+  }
+  $('#liveTable').innerHTML = rows.join('') || '<tr><td colspan="6" class="empty">Нет данных</td></tr>';
+}
+function toggleRec(){
+  rec = !rec; if (rec) samples = [];
+  $('#btnRec').textContent = rec ? '■ Стоп записи' : '● Запись';
+  $('#btnRec').style.borderColor = rec ? 'var(--bad)' : '';
+}
+function saveCsv(){
+  const data = samples.length ? samples : (lastLive ? [lastLive] : []);
+  if (!data.length) return toast('Нет данных для сохранения', true);
+  const cols = []; for (const e of data[0].ecus) for (const v of e.values) cols.push([e.id, v.pid, `${e.name}: ${v.name} (${v.unit})`]);
+  let csv = '\ufeffВремя;' + cols.map(c => '"' + c[2].replace(/"/g,'""') + '"').join(';') + '\n';
+  for (const s of data){
+    const map = {}; for (const e of s.ecus) for (const v of e.values) map[e.id + v.pid] = v.value;
+    csv += new Date(s.time * 1000).toLocaleTimeString() + ';' +
+      cols.map(c => String(map[c[0] + c[1]] ?? '').replace('.', ',')).join(';') + '\n';
+  }
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([csv], {type:'text/csv'}));
+  a.download = 'datchiki_' + new Date().toISOString().slice(0,19).replace(/[:T]/g,'-') + '.csv'; a.click();
+}
+
+// ---------- Сервис ----------
+let svc = null, actTimer = null;
+async function loadService(){
+  if (!connected){ $('#svcCond').textContent = 'Подключите адаптер'; return; }
+  $('#simCtl').style.display = /симулятор/i.test($('#chipConn').textContent) ? 'flex' : 'none';
+  try{
+    svc = await api('/api/service?module=' + $('#svcUnit').value);
+    $('#svcEcu').textContent = 'ECU ID ' + svc.ecu_id;
+    $('#svcCond').innerHTML = svc.conditions.map(c =>
+      `<div style="margin:4px 0">${c.ok ? '<span style="color:var(--ok)">✔</span>' : '<span style="color:var(--bad)">✖</span>'} ${esc(c.text)}</div>`).join('');
+    $('#actList').innerHTML = svc.actuators.length ? svc.actuators.map(a => `
+      <div class="row" style="padding:8px 0;border-bottom:1px solid var(--line)">
+        <div style="flex:1">${esc(a.title)}</div>
+        <span class="muted" id="actLeft${a.index}"></span>
+        <button ${svc.ready ? '' : 'disabled'} onclick="startAct(${a.index}, ${esc(JSON.stringify(a.title))})">▶ Включить</button>
+      </div>`).join('') : '<div class="muted">Этот блок не поддерживает тесты механизмов (или не сообщает о тестовом режиме).</div>';
+    $('#adjList').innerHTML = svc.adjustments.length ? svc.adjustments.map(a => {
+      const opts = a.options.map(([raw, v]) => `<option value="${raw}" ${raw === a.raw ? 'selected' : ''}>${esc(v)} ${esc(a.unit)}${raw === a.default ? ' (заводское)' : ''}</option>`).join('');
+      return `<div class="row" style="padding:8px 0;border-bottom:1px solid var(--line)">
+        <div style="flex:1">${esc(a.title)}<div class="muted" style="font-size:12px">Сейчас: <b style="color:var(--text)">${a.value === null ? '?' : esc(a.value)} ${esc(a.unit)}</b> · заводское: ${esc(a.default_value)} ${esc(a.unit)}${a.original !== undefined && a.original !== null ? ' · исходное сохранено' : ''}</div></div>
+        <select id="adj${a.index}" style="max-width:220px">${opts}</select>
+        <button ${svc.ready ? '' : 'disabled'} onclick="setAdj(${a.index}, ${esc(JSON.stringify(a.title))})">Записать</button>
+        <button class="ghost" ${svc.ready ? '' : 'disabled'} onclick="$('#adj${a.index}').value='${a.default}'; setAdj(${a.index}, ${esc(JSON.stringify(a.title))})">Заводское</button>
+        ${a.original !== undefined && a.original !== null ? `<button class="ghost" ${svc.ready ? '' : 'disabled'} onclick="restoreAdj(${a.index})">Вернуть исходное</button>` : ''}
+      </div>`; }).join('') : '<div class="muted">Блок не поддерживает регулировки.</div>';
+    if (svc.active) watchAct();
+  }catch(e){ $('#svcCond').innerHTML = `<span style="color:var(--bad)">${esc(e.message)}</span>`; }
+}
+function confirmBox(title, html, okText, fn, onCancel){
+  $('.modal .ghost').onclick = () => { closeModal(); if (onCancel) onCancel(); };
+  $('#mTitle').textContent = title; $('#mText').innerHTML = html; $('#mOk').textContent = okText;
+  $('#mOk').onclick = () => { closeModal(); fn(); }; $('#modal').classList.add('show');
+}
+function startAct(index, title){
+  const sec = +$('#actSec').value;
+  confirmBox('Включить: ' + title + '?', `<p>Механизм будет включён на <b>${sec} с</b>, затем выключится сам. Кнопка «СТОП» выключает сразу.</p>
+    <div class="notice">Держите руки подальше от вентилятора радиатора и ремней. Двигатель не заводите во время теста.</div>`, 'Включить', async () => {
+    try{ await api('/api/service/start', {module: $('#svcUnit').value, index, seconds: sec}); watchAct(); }
+    catch(e){ toast(e.message, true); }
+  });
+}
+function watchAct(){
+  clearInterval(actTimer);
+  actTimer = setInterval(async () => {
+    try{
+      const st = await api('/api/service/status');
+      document.querySelectorAll('[id^=actLeft]').forEach(x => x.textContent = '');
+      if (st.active){ const el = $('#actLeft' + st.active.index); if (el) el.innerHTML = `<span style="color:var(--warn)">работает, ещё ${st.active.left} с</span>`; }
+      else { clearInterval(actTimer); if (st.last) toast('Тест остановлен: ' + st.last); }
+    }catch(e){ clearInterval(actTimer); }
+  }, 700);
+}
+async function stopAct(){ try{ await api('/api/service/stop', {}); toast('Все механизмы выключены'); }catch(e){ toast(e.message, true) } }
+function setAdj(index, title){
+  const sel = $('#adj' + index), label = sel.options[sel.selectedIndex].text;
+  confirmBox('Записать: ' + title + '?', `<p>Новое значение: <b>${esc(label)}</b></p>
+    <p class="muted">Текущее значение будет сохранено. После записи программа перечитает блок и проверит результат.</p>`, 'Записать', async () => {
+    try{ const r = await api('/api/service/adjust', {module: $('#svcUnit').value, index, raw: +sel.value});
+         toast('Записано и проверено: ' + r.value); loadService(); }
+    catch(e){ toast(e.message, true); }
+  });
+}
+async function restoreAdj(index){
+  try{ const r = await api('/api/service/restore', {module: $('#svcUnit').value, index}); toast('Исходное значение возвращено: ' + r.value); loadService(); }
+  catch(e){ toast(e.message, true) }
+}
+async function simSet(){
+  try{ await api('/api/sim', {engine: $('#simEngine').checked, test_mode: $('#simTM').checked}); loadService(); }catch(e){ toast(e.message, true) }
+}
+window.addEventListener('beforeunload', () => navigator.sendBeacon('/api/service/stop'));
+window.addEventListener('pagehide', () => navigator.sendBeacon('/api/closing'));
+
+// ---------- Обновления ----------
+async function loadUpdate(){
+  loadSync();
+  try{
+    const u = await api('/api/update/info');
+    $('#updInfo').innerHTML = `Файл: <b>${esc(u.defs || 'нет')}</b> (версия ${u.defs_version || '—'})<br>
+      Заводских датчиков: <b>${u.params}</b> · заводских кодов: <b>${u.ssm_codes}</b>`;
+    $('#repo').value = u.repo || ''; $('#branch').value = u.branch || 'main';
+    if (u.version){ $('#curVer').textContent = u.version; $('#appVer').textContent = u.version; }
+    const cars = Object.entries(u.learned || {});
+    const unk = Object.entries(u.unknown_codes || {});
+    $('#learned').innerHTML = (cars.length ? cars.map(([vin, c]) => `
+      <div style="margin-bottom:10px"><b style="color:var(--text)">${esc(vin)}</b> · сканов: ${c.scans} · последний: ${esc(c.last_scan || '')}<br>
+      Блоки: ${Object.entries(c.modules).map(([id, m]) => `0x${id} ${esc(m.name)}${m.ecu_id ? ' (' + esc(m.ecu_id) + ')' : ''}`).join(' · ')}</div>`).join('')
+      : 'Пока ни одной машины — сделайте скан.') +
+      (unk.length ? `<div style="margin-top:10px"><b style="color:var(--text)">Коды без расшифровки</b> (добавьте в data/dtc_custom.json): ${unk.map(([k, v]) => esc(k) + ' ×' + v.count).join(', ')}</div>` : '');
+  }catch(e){ toast(e.message, true) }
+}
+async function updDefs(){
+  const b = $('#btnUpdDefs'); b.disabled = true; b.innerHTML = '<span class="spin"></span> Загрузка…';
+  try{ const r = await api('/api/update/defs', {}); $('#updReport').style.display = 'block';
+       $('#updReport').textContent = r.report.join('\n'); loadUpdate(); }
+  catch(e){ toast(e.message, true) }
+  b.disabled = false; b.textContent = 'Обновить базы из интернета';
+}
+// ---------- Автообновление ----------
+async function checkUpdate(force){
+  try{
+    const u = await api('/api/update/check' + (force ? '?force=1' : ''));
+    if (u.current){ $('#appVer').textContent = u.current; $('#curVer').textContent = u.current; }
+    let state = '';
+    if (!u.configured) state = 'Источник обновлений не задан.';
+    else if (u.error) state = 'Не удалось проверить: ' + u.error;
+    else if (u.available) state = 'Доступна версия ' + u.version + '.';
+    else state = 'Это последняя версия.';
+    $('#updState').textContent = state;
+    if (u.available){
+      $('#updVer').textContent = u.version; $('#updNotes').textContent = u.notes || '';
+      $('#updBanner').style.display = 'flex';
+    } else if (force) toast(state);
+  }catch(e){ if (force) toast(e.message, true) }
+}
+async function saveRepo(){
+  try{ await api('/api/update/repo', {repo: $('#repo').value, branch: $('#branch').value || 'main'}); toast('Сохранено'); checkUpdate(true); }
+  catch(e){ toast(e.message, true) }
+}
+async function doUpdate(){
+  if (liveTimer) toggleLive();
+  const b = $('#btnUpdNow'); b.disabled = true; b.innerHTML = '<span class="spin"></span> Загрузка…';
+  try{
+    const r = await api('/api/update/app', {});
+    if (!r.restart){ toast(r.report.join(' '), true); b.disabled = false; b.textContent = 'Обновить сейчас'; return; }
+    b.innerHTML = '<span class="spin"></span> Перезапуск…';
+    await api('/api/restart', {}).catch(()=>{});
+    await new Promise(res => setTimeout(res, 1500));
+    for (let i = 0; i < 40; i++){
+      try{ const p = await fetch('/api/ping'); if (p.ok){ location.reload(); return; } }catch(e){}
+      await new Promise(res => setTimeout(res, 500));
+    }
+    toast('Обновлено. Закройте и снова откройте программу.');
+  }catch(e){ toast(e.message, true); b.disabled = false; b.textContent = 'Обновить сейчас'; }
+}
+
+// ---------- Общая база ----------
+async function loadSync(){
+  try{
+    const st = await api('/api/sync');
+    $('#navDev').style.display = st.developer ? 'flex' : 'none';
+    $('#syncOn').checked = !!st.consent; $('#syncOn').disabled = !st.configured;
+    $('#sbUrl').value = st.url || '';
+    $('#syncInfo').innerHTML = st.configured
+      ? `База подключена. В очереди на отправку: <b>${st.pending}</b>${st.last_sent ? ' · последняя отправка ' + esc(st.last_sent) : ''}${st.last_error ? '<br><span style="color:var(--warn)">' + esc(st.last_error) + ' — отправится позже</span>' : ''}`
+      : 'Общая база не настроена — программа работает автономно.';
+  }catch(e){}
+}
+function askConsent(){
+  confirmBox('Помочь улучшить программу?', `<p>Можно отправлять разработчику краткий отчёт о каждом скане: найденные блоки, коды ошибок, модель и год машины.</p>
+    <p class="muted">Полный VIN не отправляется. Отключить можно в любой момент: «Обновления и база» → «Общая база».</p>`, 'Да, отправлять', () => setConsent(true), () => setConsent(false));
+}
+async function setConsent(on){
+  try{ await api('/api/sync/consent', {on}); loadSync(); }catch(e){ toast(e.message, true) }
+}
+async function saveSync(){
+  try{ await api('/api/sync/config', {url: $('#sbUrl').value, key: $('#sbKey').value || undefined, dev_key: $('#sbDev').value || undefined});
+       $('#sbDev').value = ''; toast('Сохранено'); loadSync(); }catch(e){ toast(e.message, true) }
+}
+async function sendLog(){
+  try{ const r = await api('/api/sync/log', {note: $('#logNote').value}); $('#logNote').value = '';
+       toast('Журнал поставлен в очередь и уйдёт при наличии интернета'); loadSync(); }catch(e){ toast(e.message, true) }
+}
+async function sendFb(){
+  try{ await api('/api/sync/feedback', {message: $('#fbMsg').value, contact: $('#fbContact').value});
+       $('#fbMsg').value = ''; toast('Сообщение отправлено'); loadSync(); }catch(e){ toast(e.message, true) }
+}
+
+// ---------- Разработчик ----------
+const fmtDate = s => s ? new Date(s).toLocaleString() : '';
+async function loadDev(){
+  $('#devStats').textContent = 'Загрузка…';
+  try{
+    const d = await api('/api/dev');
+    $('#devStats').innerHTML = `Пользователей: <b style="color:var(--text)">${d.stats.users}</b> · последних сканов: ${d.scans.length} · кодов без расшифровки: ${d.unknown.length} · сообщений: ${d.feedback.length}`;
+    $('#devUnknown').innerHTML = d.unknown.length ? d.unknown.map(u => `
+      <div style="padding:10px 0;border-bottom:1px solid var(--line)">
+        <div class="row"><b class="code" style="font-family:Consolas,monospace">${esc(u.code)}</b>
+          <span class="muted">встречался ${u.times} раз, машин: ${u.cars}, последний ${esc(fmtDate(u.last_seen))}</span></div>
+        <div class="row" style="margin-top:6px">
+          <input id="kt_${esc(u.code)}" placeholder="Описание по-русски" style="flex:2;min-width:200px">
+          <select id="ks_${esc(u.code)}"><option value="medium">Средне</option><option value="high">Серьёзно</option><option value="low">Не срочно</option></select>
+          <input id="kc_${esc(u.code)}" placeholder="Что проверить (через ;)" style="flex:2;min-width:200px">
+          <button onclick="pubCode('${esc(u.code)}')">Опубликовать для всех</button></div>
+      </div>`).join('') : 'Все встреченные коды расшифрованы 👍';
+    $('#devModules').innerHTML = d.modules.length ? `<table><thead><tr><th>Адрес</th><th>Название</th><th>Протокол</th><th>Машин</th><th>Модели (VIN)</th><th></th></tr></thead><tbody>` +
+      d.modules.map(m => `<tr><td>0x${esc(m.module_id)}</td>
+        <td>${m.unnamed ? `<input id="km_${esc(m.module_id)}" placeholder="Назовите блок" style="width:100%">` : esc(m.name)}</td>
+        <td class="muted">${esc(m.protocol)}</td><td>${m.cars}</td><td class="muted" style="font-size:12px">${esc(m.models || '')}</td>
+        <td>${m.unnamed ? `<button onclick="pubModule('${esc(m.module_id)}')">Опубликовать</button>` : ''}</td></tr>`).join('') + '</tbody></table>' : 'Пока нет данных';
+    $('#devFb').innerHTML = d.feedback.length ? d.feedback.map(f => `<div style="padding:8px 0;border-bottom:1px solid var(--line)">
+      <div class="muted" style="font-size:12px">${esc(fmtDate(f.created_at))} · ${esc(f.contact || 'без контакта')} · ${esc(f.install_id.slice(0,6))}</div>
+      <div style="white-space:pre-wrap">${esc(f.message)}</div></div>`).join('') : 'Нет сообщений';
+    $('#devLogs').innerHTML = d.logs.length ? d.logs.map(l => `<div class="row" style="padding:6px 0;border-bottom:1px solid var(--line)">
+      <div style="flex:1"><div class="muted" style="font-size:12px">${esc(fmtDate(l.created_at))} · ${esc(l.install_id.slice(0,6))}</div>${esc(l.note || '—')}</div>
+      <button class="ghost" onclick="location.href='/api/dev/log?id=${l.id}'">Скачать</button></div>`).join('') : 'Нет журналов';
+    $('#devScans').innerHTML = d.scans.length ? `<table><thead><tr><th>Когда</th><th>Модель (VIN)</th><th>Адаптер</th><th>Блоков</th><th>Ошибок</th><th>Без расшифровки</th></tr></thead><tbody>` +
+      d.scans.map(x => `<tr><td class="muted">${esc(fmtDate(x.created_at))}</td><td>${esc(x.vin_model || '—')}</td><td class="muted" style="font-size:12px">${esc(x.adapter)}</td>
+        <td>${x.modules.length}</td><td>${x.total_codes}</td><td>${esc((x.unknown_codes || []).join(', '))}</td></tr>`).join('') + '</tbody></table>' : 'Пока нет сканов';
+  }catch(e){ $('#devStats').innerHTML = `<span style="color:var(--bad)">${esc(e.message)}</span>`; }
+}
+async function pubCode(code){
+  const title = $('#kt_' + code).value, severity = $('#ks_' + code).value, checks = $('#kc_' + code).value.split(';');
+  try{ await api('/api/dev/code', {code, title, severity, checks}); toast(code + ' опубликован — у всех появится после «Обновить базы»'); loadDev(); }
+  catch(e){ toast(e.message, true) }
+}
+async function pubModule(id){
+  try{ await api('/api/dev/module', {module: id, name: $('#km_' + id).value}); toast('Название опубликовано'); loadDev(); }
+  catch(e){ toast(e.message, true) }
+}
+async function makeShare(){
+  try{ const r = await api('/api/share', {}); toast('Архив готов: ' + r.path); }catch(e){ toast(e.message, true) }
+}
+
+// ---------- Журнал ----------
+async function loadLog(){
+  try{ const l = await api('/api/log?tail=400'); $('#log').textContent = l.lines.join('\n') || 'Пусто';
+       $('#log').scrollTop = 1e9; }catch(e){ toast(e.message, true) }
+}
+
+// ---------- Лёгкий режим ----------
+let lite = false;
+function setLite(on){
+  lite = on; document.body.classList.toggle('lite', on); $('#liteOn').checked = on;
+  try{ localStorage.setItem('lite', on ? '1' : '0') }catch(e){}
+  if (on && $('#ssmOn')) $('#ssmOn').checked = false;
+}
+(function(){
+  let saved = null; try{ saved = localStorage.getItem('lite') }catch(e){}
+  const weak = (navigator.hardwareConcurrency || 4) <= 2 || (navigator.deviceMemory || 8) <= 2;
+  setLite(saved === null ? weak : saved === '1');
+})();
+
+loadDevices();
+loadSync();
+setTimeout(() => checkUpdate(false), 2500);
+api('/api/status').then(setStatus).catch(()=>{});
+</script>
+</body>
+</html>

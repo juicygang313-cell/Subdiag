@@ -113,6 +113,7 @@ class Handler(BaseHTTPRequestHandler):
             "/api/update/source": lambda: app.set_app_source(body.get("url", "")),
             "/api/update/repo": lambda: app.set_repo(body.get("repo", ""), body.get("branch", "main")),
             "/api/restart": schedule_restart,
+            "/api/closing": lambda: CLOSING.update(at=time.time()) or {"ok": True},
             "/api/service/adjust": lambda: app.adjustment_set(body["module"], body["index"], body["raw"]),
             "/api/service/restore": lambda: app.adjustment_restore(body["module"], body["index"]),
             "/api/service/start": lambda: app.actuator_start(body["module"], body["index"], body.get("seconds", 10)),
@@ -169,20 +170,34 @@ def open_window(url, app_mode):
                               "--window-size=1280,820", "--no-first-run", "--no-default-browser-check",
                               "--disable-extensions", "--disable-sync", "--disable-background-networking",
                               "--disable-component-update", "--disable-default-apps", "--no-pings",
-                              "--renderer-process-limit=1", "--disk-cache-size=10000000"])
+                              "--renderer-process-limit=1", "--disk-cache-size=10000000",
+                              "--disable-background-timer-throttling", "--disable-renderer-backgrounding",
+                              "--disable-backgrounding-occluded-windows"])
             return
     webbrowser.open(url)
 
 
+CLOSING = {"at": None}
+
+
 def watchdog(server):
-    """В режиме приложения выключаемся, когда окно закрыто (страница перестала отзываться)."""
+    """В режиме приложения выключаемся, когда окно закрыто.
+
+    Окно при закрытии само сообщает об этом (/api/closing). Свёрнутое окно браузер «усыпляет»
+    и опрашивает редко, поэтому без такого сигнала ждём долго — 15 минут, а не секунды.
+    """
     started = time.time()
     while True:
-        time.sleep(5)
+        time.sleep(2)
+        now = time.time()
         last = app.last_ping
-        if last is None and time.time() - started > 120:
+        busy = app.scan_state.get("running")
+        closing = CLOSING["at"]
+        if closing and now - closing > 6 and (last is None or last <= closing) and not busy:
+            break            # окно закрыли и не открыли заново (обновление страницы сразу пингует)
+        if last is None and now - started > 300:
             break
-        if last is not None and time.time() - last > 25 and not app.scan_state.get("running"):
+        if last is not None and now - last > 900 and not busy:
             break
     app.disconnect()
     server.shutdown()
