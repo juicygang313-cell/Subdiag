@@ -109,16 +109,33 @@ class App:
     def connect(self, dev_id):
         with self.lock:
             self.disconnect()
+            opened = False
             if dev_id == "sim":
                 t = SimTransport(on_frame=self.log.frame)
             elif dev_id.startswith("op2:"):
                 t = OP2CdcTransport(dev_id, on_frame=self.log.frame)
-            elif dev_id.startswith(("com:", "tcp:")):
+            elif dev_id.startswith("com:"):
+                # Любой COM-порт сначала пробуем как OpenPort 2.0 (клоны бывают с другим кодом
+                # устройства), если не отозвался — как ELM327.
+                t = OP2CdcTransport("op2:" + dev_id.split(":", 1)[1], on_frame=self.log.frame)
+                try:
+                    t.open()
+                except Exception as e:
+                    self.log.log("INFO", "%s не OpenPort (%s), пробую ELM327" % (dev_id, e))
+                    try:
+                        t.close()
+                    except Exception:
+                        pass
+                    t = ELMTransport(dev_id, on_frame=self.log.frame)
+                    t.open()
+                opened = True
+            elif dev_id.startswith("tcp:"):
                 t = ELMTransport(dev_id, on_frame=self.log.frame)
             else:
                 t = J2534Transport(dev_id, on_frame=self.log.frame)
             self.log.log("INFO", "Подключение: %s" % dev_id)
-            t.open()
+            if not opened:
+                t.open()
             self.t = t
             self.device_name = getattr(t, "name", dev_id)
             self.ecu_pids, self.single_only, self.vin, self.ssm = {}, set(), None, {}

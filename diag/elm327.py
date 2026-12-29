@@ -25,7 +25,7 @@ def list_ports():
             if p.vid == 0x0403 and p.pid in (0xCC4B, 0xCC4C, 0xCC4D):
                 continue          # это OpenPort 2.0 — у него свой режим, см. op2cdc.py
             desc = p.description or ""
-            out.append({"id": "com:" + p.device, "name": "%s — %s (ELM327 / vLinker / OBDLink)" % (p.device, desc)})
+            out.append({"id": "com:" + p.device, "name": "%s — %s (OpenPort 2.0 / ELM327 / vLinker / OBDLink)" % (p.device, desc)})
     except Exception:
         pass
     out.append({"id": "tcp:192.168.0.10:35000", "name": "Wi-Fi ELM327 (192.168.0.10:35000)"})
