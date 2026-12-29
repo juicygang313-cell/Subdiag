@@ -96,6 +96,7 @@ class Handler(BaseHTTPRequestHandler):
             "/api/health": app.health,
             "/api/accel": app.accel_status,
             "/api/history/get": lambda: app.history_get(q.get("file", [""])[0]),
+            "/api/rom/read": app.rom_read_status,
             "/api/rom/table": lambda: app.rom_table(q.get("name", [""])[0]),
             "/api/log": lambda: {"lines": app.log.tail(int(q.get("tail", ["300"])[0])),
                                  "file": os.path.basename(app.log.path)},
@@ -109,6 +110,15 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(400, {"error": str(e)})
             return self._send(200, text.encode("utf-8"), "text/plain; charset=utf-8",
                               {"Content-Disposition": "attachment; filename=log_%s.txt" % q.get("id", ["0"])[0]})
+        if url.path == "/api/rom/read/file":
+            try:
+                data, name = app.rom_read_file()
+            except Exception as e:
+                return self._send(400, {"error": str(e)})
+            from urllib.parse import quote
+            return self._send(200, data, "application/octet-stream",
+                              {"Content-Disposition": "attachment; filename*=UTF-8''%s" % quote(name),
+                               "X-Rom-Name": quote(name)})
         if url.path == "/api/rom/save":
             try:
                 data, name = app.rom_build()
@@ -164,6 +174,8 @@ class Handler(BaseHTTPRequestHandler):
             "/api/fix": lambda: app.send_fix(body["code"], body.get("text", "")),
             "/api/rom/open": lambda: app.rom_open(body.get("name", ""), body.get("data", "")),
             "/api/rom/compare": lambda: app.rom_compare(body.get("name", ""), body.get("data")),
+            "/api/rom/read/start": app.rom_read_start,
+            "/api/rom/read/stop": app.rom_read_stop,
             "/api/rom/def": lambda: app.rom_use_def(body["xmlid"]),
             "/api/rom/reload": app.rom_reload_defs,
             "/api/rom/set": lambda: app.rom_set(body["name"], body.get("target", "data"), body.get("cells", []),

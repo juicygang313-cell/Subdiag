@@ -310,12 +310,20 @@ body.lite .progress i{transition:none}
     <section class="section" id="s-rom">
       <input type="file" id="romFile" accept=".bin,.rom,.hex,.srf" style="display:none" onchange="romOpen(this.files[0])">
       <input type="file" id="romFile2" accept=".bin,.rom,.hex,.srf" style="display:none" onchange="romCompare(this.files[0])">
+      <div class="card" id="romReadCard" style="display:none;margin-bottom:14px">
+        <div class="row"><h2 style="margin:0;flex:1">Чтение прошивки из блока двигателя</h2>
+          <button class="ghost" id="btnRomReadStop" onclick="api('/api/rom/read/stop', {})">Остановить</button></div>
+        <div class="progress"><i id="romReadBar"></i></div>
+        <div class="muted" style="margin-top:8px" id="romReadText"></div>
+        <div id="romReadResult"></div>
+      </div>
       <div id="romEmpty" class="grid g2">
         <div class="card">
           <h2>Редактор прошивки блока двигателя</h2>
           <p class="muted">Откройте файл прошивки (.bin), прочитанный из блока через EcuFlash. Программа сама найдёт описание
             таблиц по ID прошивки и покажет топливо, зажигание, наддув, холостой ход, ограничители и т. д.</p>
-          <button onclick="$('#romFile').click()">📂 Открыть файл прошивки</button>
+          <div class="row"><button onclick="$('#romFile').click()">📂 Открыть файл прошивки</button>
+            <button class="ghost" onclick="romReadAsk()">📥 Прочитать прошивку из блока</button></div>
           <p class="muted" id="romDefsInfo" style="margin-bottom:0"></p>
         </div>
         <div class="card">
@@ -339,6 +347,7 @@ body.lite .progress i{transition:none}
             </div>
             <div class="row">
               <button class="ghost" onclick="$('#romFile').click()">📂 Открыть другой</button>
+              <button class="ghost" onclick="romReadAsk()">📥 Прочитать из блока</button>
               <button class="ghost" onclick="$('#romFile2').click()" title="Показать, чем эта прошивка отличается от другого файла">⇄ Сравнить с файлом</button>
               <button class="ghost" onclick="romRevertAll()">↺ Отменить все правки</button>
               <button id="btnRomSave" onclick="romSave()">💾 Сохранить изменённую копию</button>
@@ -905,6 +914,7 @@ async function loadService(){
 function confirmBox(title, html, okText, fn, onCancel){
   $('.modal .ghost').onclick = () => { closeModal(); if (onCancel) onCancel(); };
   $('#mTitle').textContent = title; $('#mText').innerHTML = html; $('#mOk').textContent = okText;
+  $('#mOk').classList.add('danger');
   $('#mOk').onclick = () => { closeModal(); fn(); }; $('#modal').classList.add('show');
 }
 function startAct(index, title){
@@ -1122,6 +1132,7 @@ function fmtC(f, v){
 }
 async function romLoad(){
   try { ROM = await api('/api/rom'); romRender(); } catch(e){ toast(e.message, true); }
+  try { const st = await api('/api/rom/read'); if (st.running && !romReadTimer) romReadWatch(); } catch(e){}
 }
 function romOpen(file){
   if (!file) return;
@@ -1304,6 +1315,47 @@ function romRevertAll(){
     try { await api('/api/rom/revert', {}); ROM = await api('/api/rom'); if (romCur) await romShow(romCur.name); romRender(); toast('Все правки отменены'); }
     catch(e){ toast(e.message, true); }
   });
+}
+function romReadAsk(){
+  if (!connected) return toast('Сначала подключите адаптер на вкладке «Подключение»', true);
+  confirmBox('Прочитать прошивку из блока?', `<p>Программа прочитает память блока двигателя обычными диагностическими командами — теми же, что читают датчики.
+    В блок ничего не записывается, поэтому при любом сбое достаточно выключить и включить зажигание.</p>
+    <ul class="muted" style="padding-left:18px"><li>Зажигание включено, двигатель заглушён.</li>
+    <li>Занимает от 5 до 40 минут. Аккумулятор должен это выдержать: лучше подключить зарядное устройство.</li>
+    <li>Не закрывайте программу и не трогайте кабель.</li></ul>
+    <div class="notice">Не каждый блок разрешает читать прошивку таким способом. Программа проверит копию контрольной суммой и честно скажет, можно ли ей доверять.</div>`,
+    'Начать чтение', async () => { try{ await api('/api/rom/read/start', {}); romReadWatch(); }catch(e){ toast(e.message, true); } });
+  $('#mOk').classList.remove('danger');
+}
+let romReadTimer = null;
+function romReadWatch(){
+  $('#romReadCard').style.display = ''; $('#romReadResult').innerHTML = ''; $('#btnRomReadStop').style.display = '';
+  clearInterval(romReadTimer);
+  romReadTimer = setInterval(async () => {
+    let st; try{ st = await api('/api/rom/read'); }catch(e){ return; }
+    $('#romReadBar').style.width = st.progress + '%'; $('#romReadText').textContent = st.step;
+    if (st.running) return;
+    clearInterval(romReadTimer); $('#btnRomReadStop').style.display = 'none';
+    if (st.error){ $('#romReadResult').innerHTML = '<div class="notice" style="margin-top:10px">' + esc(st.error) + '</div>'; return; }
+    const r = st.result; if (!r) return;
+    $('#romReadResult').innerHTML = (r.verified
+      ? '<div class="notice info" style="margin-top:10px"><b>Копия прочитана и проверена.</b> Прошивка ' + esc(r.id) + ', ' + r.size_kb + ' КБ, за ' + Math.round(r.seconds / 60) + ' мин. ' +
+        'Контрольная сумма сошлась, повторное чтение совпало. Сохраните файл в двух местах.</div>'
+      : '<div class="notice" style="margin-top:10px"><b>Копия прочитана, но НЕ проверена — записывать её в блок нельзя.</b> Причины: ' + esc(r.problems.join('; ')) +
+        '. Таблицы можно смотреть, но для надёжной резервной копии этой машины нужен EcuFlash.</div>') +
+      '<div class="row" style="margin-top:10px"><button onclick="romReadDownload()">💾 Сохранить файл</button>' +
+      '<span class="muted">Копия уже лежит в папке программы: data/roms/read/' + esc(r.file) + '</span></div>' +
+      (r.known ? '' : '<p class="muted">Описания таблиц для прошивки ' + esc(r.id) + ' в программе нет — пришлите этот ID, найду описание.</p>');
+    romCur = null; romLoad();
+  }, 700);
+}
+async function romReadDownload(){
+  try{
+    const r = await fetch('/api/rom/read/file'); if (!r.ok) throw new Error((await r.json()).error);
+    const name = decodeURIComponent(r.headers.get('X-Rom-Name') || 'rom.bin'), blob = await r.blob();
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  }catch(e){ toast(e.message, true); }
 }
 function romCompare(file){
   const send = async (name, data) => {

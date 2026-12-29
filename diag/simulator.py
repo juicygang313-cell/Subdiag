@@ -30,6 +30,7 @@ class SimCar:
         self.test_mode = True         # тестовый разъём подключён
         self.cleared = False          # после стирания ошибок мониторы «не готовы»
         self.launch_at = None         # для замера разгона: момент «старта» в симуляторе
+        self.rom_a0, self.rom_a8, self.rom_protect_from = True, False, None   # чтение прошивки в симуляторе
         self.ecus = {
             0x7E0: {"rx": 0x7E8, "name": "Двигатель (симулятор)", "obd": True, "proto": "uds",
                     "stored": ["P0420", "P0171"], "pending": ["P0301"], "permanent": ["P0420"],
@@ -99,6 +100,21 @@ class SimCar:
             0x0C: lambda t: _u16((760 if self.engine_running else 0) * 4),
             0x0D: lambda t: [0],
         }
+
+    def rom_image(self):
+        """Учебная прошивка для симулятора: 512 КБ, ID E2ZD508C, верная контрольная сумма."""
+        if getattr(self, "_rom", None) is None:
+            import struct
+            rnd = random.Random(1)
+            size, at = 0x80000, 0x7FB80
+            data = bytearray(rnd.getrandbits(8) for _ in range(size))
+            data[0x2000:0x2008] = b"E2ZD508C"
+            for i, (s, e) in enumerate([(0, at), (at + 0xC0, size)] + [(0, 0)] * 12):
+                v = 0x5AA5A55A if s == e == 0 else \
+                    (0x5AA5A55A - sum(struct.unpack(">%dI" % ((e - s) // 4), bytes(data[s:e])))) & 0xFFFFFFFF
+                struct.pack_into(">III", data, at + i * 12, s, e, v)
+            self._rom = bytes(data)
+        return self._rom
 
     def _speed(self):
         if self.launch_at and time.time() > self.launch_at:
@@ -194,10 +210,22 @@ class SimCar:
         if data[0] == 0xAA:
             caps = [0xFF] * 40
             return [0xEA, 0xA2, 0x10, 0x11] + list(bytes.fromhex(self.ssm_id[tx])) + caps
+        if data[0] == 0xA0 and tx == 0x7E0 and len(data) >= 6:
+            if not self.rom_a0:
+                return [0x7F, 0xA0, 0x11]
+            a, n = (data[2] << 16) | (data[3] << 8) | data[4], data[5] + 1
+            rom = self.rom_image()
+            if self.rom_protect_from is not None and a + n > self.rom_protect_from:
+                return None
+            return [0xE0] + list(rom[a:a + n]) if a + n <= len(rom) else None
         if data[0] == 0xA8:
             out = [0xE8]
             for i in range(2, len(data) - 2, 3):
                 a = (data[i] << 16) | (data[i + 1] << 8) | data[i + 2]
+                if tx == 0x7E0 and 0x350 <= a < 0x80000 and a not in self.dtc_addrs and a not in mem \
+                        and self.rom_a8:
+                    out.append(self.rom_image()[a])
+                    continue
                 v = live.get(a) if tx == 0x7E0 else None
                 out.append(v if v is not None else mem.get(a, 0 if a in self.dtc_addrs else 0x80))
             return out
@@ -273,7 +301,7 @@ class SimTransport:
                     out.append((ecu["rx"], bytes(resp)))
         elif tx in self.car.ecus:
             ecu = self.car.ecus[tx]
-            if data[0] in (0xAA, 0xA8, 0xB8) and tx in self.car.ssm_mem:
+            if data[0] in (0xAA, 0xA8, 0xA0, 0xB8) and tx in self.car.ssm_mem:
                 resp = self.car._ssm(tx, list(data))
             elif data[0] in (0x01, 0x02, 0x03, 0x04, 0x06, 0x07, 0x09, 0x0A):
                 resp = self.car._obd(ecu, list(data)) if ecu["obd"] else [0x7F, data[0], 0x11]

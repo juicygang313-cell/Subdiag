@@ -10,6 +10,7 @@ import re
 
 from . import dtc_db, obd, service, updater, vin as vin_db
 from .rom import DefLibrary, Rom, RomError
+from .romread import RomReader
 from .elm327 import ELMTransport, list_ports
 from .op2cdc import OP2CdcTransport, list_ports as op2_ports
 from .j2534 import MAX_FILTERS, J2534Transport, list_devices, python_bits
@@ -1278,6 +1279,91 @@ class App:
             elif r.hits:
                 r.use_def(r.hits[0])
         return self.rom_state()
+
+    # ---------- чтение прошивки из блока ----------
+    def rom_read_status(self):
+        return getattr(self, "rom_read", None) or {"running": False, "step": "", "progress": 0,
+                                                   "error": None, "result": None}
+
+    def rom_read_start(self):
+        with self.lock:
+            self._need()
+            if self.scan_state["running"]:
+                raise RuntimeError("Идёт сканирование — дождитесь окончания")
+            if self.rom_read_status()["running"]:
+                return self.rom_read
+            if getattr(self.t, "max_payload", 4000) < 8:
+                raise RuntimeError("Через простой ELM327 чтение прошивки заняло бы много часов. "
+                                   "Нужен OpenPort 2.0 или адаптер на чипе STN (OBDLink, vLinker FS).")
+            self.rom_read = {"running": True, "step": "Подключаюсь к блоку двигателя", "progress": 0,
+                             "error": None, "result": None, "stop": False}
+        threading.Thread(target=self._rom_read_worker, daemon=True).start()
+        return self.rom_read
+
+    def rom_read_stop(self):
+        st = self.rom_read_status()
+        st["stop"] = True
+        return st
+
+    def _rom_read_worker(self):
+        st = self.rom_read
+
+        def progress(text, pct):
+            st["step"], st["progress"] = text, round(pct, 1)
+
+        try:
+            with self.lock:
+                s = self.ssm.get(0x7E0) or self.ssm_connect(0x7E0)
+            if not s:
+                raise RuntimeError("Блок двигателя не ответил по заводскому протоколу Subaru (SSM).")
+            if s["kline"]:
+                raise RuntimeError("Этот блок отвечает только по K-line — чтение прошивки по K-line пока не поддерживается.")
+            client = s["client"]
+            self.log.log("ROM", "Чтение прошивки: ECU ID %s" % client.ecu_id)
+            reader = RomReader(client, self.lock, progress,
+                               lambda: st["stop"] or time.time() - self.last_ping > 20 or self.t is None)
+            lib = self._rom_library()
+            data, meta = reader.dump(lib, client.ecu_id)
+            progress("Проверяю копию", 98)
+            rom = Rom(data, "read.bin", lib)
+            problems = []
+            if meta["mismatches"]:
+                problems.append("повторное чтение не совпало в %d участках из 12" % meta["mismatches"])
+            if not rom.checksum_ok_at_open:
+                problems.append("контрольная сумма не сошлась" if rom.checksum_at is not None
+                                else "таблица контрольных сумм не найдена")
+            if meta["virtual_low"]:
+                problems.append("первые 848 байт блок отдаёт не из прошивки (ограничение способа чтения)")
+            verified = not problems
+            ident = rom.xmlid or rom.guess or client.ecu_id
+            folder = os.path.join(self.base, "data", "roms", "read")
+            os.makedirs(folder, exist_ok=True)
+            name = "%s_%s%s.bin" % (ident, time.strftime("%Y%m%d_%H%M"), "" if verified else "_НЕ_ПРОВЕРЕНО")
+            with open(os.path.join(folder, name), "wb") as f:
+                f.write(data)
+            rom.filename = name
+            if verified:
+                rom.archived = rom._archive(os.path.join(self.base, "data", "roms", "originals"))
+            self.rom = rom
+            st["result"] = {"file": name, "verified": verified, "problems": problems, "id": ident,
+                            "known": bool(rom.xmlid), "size_kb": len(data) // 1024, "method": meta["method"],
+                            "seconds": meta["seconds"], "ecu_id": client.ecu_id}
+            self.log.log("ROM", "Прошивка прочитана: %s, %d КБ, способ %s, %d с, проверена: %s%s" % (
+                name, len(data) // 1024, meta["method"], meta["seconds"], "да" if verified else "нет",
+                (" (" + "; ".join(problems) + ")") if problems else ""))
+            progress("Готово", 100)
+        except Exception as e:
+            self.log.log("ERR", "Чтение прошивки: %s" % e)
+            st["error"] = str(e)
+        finally:
+            st["running"] = False
+
+    def rom_read_file(self):
+        res = self.rom_read_status().get("result")
+        if not res:
+            raise RomError("Прошивка ещё не прочитана")
+        with open(os.path.join(self.base, "data", "roms", "read", res["file"]), "rb") as f:
+            return f.read(), res["file"]
 
     def rom_compare(self, filename, b64):
         r = self._rom_need()

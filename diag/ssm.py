@@ -71,6 +71,14 @@ class SSMClient:
                 i += 1                 # этот адрес блок не отдаёт
         return out
 
+    def read_block(self, addr, count, timeout=1.0):
+        """Блочное чтение памяти (команда A0): отдаёт настоящие байты памяти блока. -> bytes или None."""
+        payload = [0xA0, 0x00, (addr >> 16) & 0xFF, (addr >> 8) & 0xFF, addr & 0xFF, (count - 1) & 0xFF]
+        resp = self._exchange(payload, timeout)
+        if resp and resp[0] == 0xE0 and len(resp) - 1 == count:
+            return bytes(resp[1:])
+        return None
+
     def write(self, addr, value):
         payload = [WRITE, (addr >> 16) & 0xFF, (addr >> 8) & 0xFF, addr & 0xFF, value & 0xFF]
         resp = self._exchange(payload, 1.0)
