@@ -6,6 +6,7 @@ import time
 
 from . import dtc_db, obd, service, updater
 from .elm327 import ELMTransport, list_ports
+from .op2cdc import OP2CdcTransport, list_ports as op2_ports
 from .j2534 import MAX_FILTERS, J2534Transport, list_devices, python_bits
 from .logger import SessionLog
 from .simulator import SimTransport
@@ -100,6 +101,7 @@ class App:
     # ---------- подключение ----------
     def devices(self):
         devs = [{"id": "sim", "name": "Симулятор (без машины)"}]
+        devs += op2_ports()
         devs += list_devices()
         devs += list_ports()
         return {"devices": devs, "python_bits": python_bits()}
@@ -109,6 +111,8 @@ class App:
             self.disconnect()
             if dev_id == "sim":
                 t = SimTransport(on_frame=self.log.frame)
+            elif dev_id.startswith("op2:"):
+                t = OP2CdcTransport(dev_id, on_frame=self.log.frame)
             elif dev_id.startswith(("com:", "tcp:")):
                 t = ELMTransport(dev_id, on_frame=self.log.frame)
             else:

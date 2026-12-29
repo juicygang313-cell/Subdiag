@@ -1,4 +1,4 @@
 {
-  "version": "0.6.3",
-  "notes": "Исправлено: «Собрать архив для передачи» больше не падает с ошибкой Permission denied."
+  "version": "0.7.0",
+  "notes": "Tactrix OpenPort 2.0 работает через встроенный COM-порт Windows — драйвер Tactrix больше не нужен."
 }
