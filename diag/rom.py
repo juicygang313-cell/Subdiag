@@ -18,6 +18,7 @@ import os
 import struct
 import time
 import xml.etree.ElementTree as ET
+import zipfile
 
 CHECK_TOTAL = 0x5AA5A55A
 STORAGE = {"uint8": (">B", 1, 0, 0xFF), "uint16": (">H", 2, 0, 0xFFFF), "uint32": (">I", 4, 0, 0xFFFFFFFF),
@@ -83,7 +84,7 @@ def _num(s, default=None):
 # ---------- библиотека описаний ----------
 class DefLibrary:
     def __init__(self, dirs):
-        self.dirs = [d for d in dirs if d and os.path.isdir(d)]
+        self.dirs = [d for d in dirs if d and (os.path.isdir(d) or (d.lower().endswith(".zip") and os.path.isfile(d)))]
         self.index = {}          # xmlid -> {path, idaddr, idstr, info}
         self.by_source = {}      # папка -> {xmlid -> запись}: include ищется сначала в той же папке
         self._cache = {}
@@ -93,9 +94,9 @@ class DefLibrary:
         self.index, self.by_source, self._cache = {}, {}, {}
         for d in self.dirs:
             own = self.by_source.setdefault(d, {})
-            for path in glob.glob(os.path.join(d, "**", "*.xml"), recursive=True):
+            for path in _list_xml(d):
                 try:
-                    root = ET.parse(path).getroot()
+                    root = _parse(path).getroot()
                 except Exception:
                     continue
                 if root.tag != "rom":
@@ -140,7 +141,7 @@ class DefLibrary:
             return self._cache[key]
         if _depth > 10:
             raise RomError("Слишком глубокая цепочка описаний у %s" % xmlid)
-        root = ET.parse(entry["path"]).getroot()
+        root = _parse(entry["path"]).getroot()
         scalings, tables, order = {}, {}, []
         for inc in root.findall("include"):
             base = self.resolve((inc.text or "").strip(), entry["source"], _depth + 1)
@@ -166,6 +167,25 @@ class DefLibrary:
                "info": entry["info"], "xmlid": xmlid, "source": entry["source"]}
         self._cache[key] = res
         return res
+
+
+def _list_xml(src):
+    """XML-файлы из папки или из zip-архива (в архиве путь вида «архив.zip::внутри/файл.xml»)."""
+    if src.lower().endswith(".zip"):
+        try:
+            with zipfile.ZipFile(src) as z:
+                return [src + "::" + n for n in z.namelist() if n.lower().endswith(".xml")]
+        except Exception:
+            return []
+    return glob.glob(os.path.join(src, "**", "*.xml"), recursive=True)
+
+
+def _parse(path):
+    if "::" in path:
+        zpath, inner = path.split("::", 1)
+        with zipfile.ZipFile(zpath) as z:
+            return ET.ElementTree(ET.fromstring(z.read(inner)))
+    return ET.parse(path)
 
 
 def _table_from_xml(t):
@@ -241,6 +261,7 @@ class Rom:
         self.xmlid = None
         self.checksum_at = None
         self.checksum_ok_at_open = None
+        self.other, self.other_name, self.other_id = None, None, None
         if self.hits:
             self.use_def(self.hits[0])
         self._find_checksum()
@@ -463,7 +484,53 @@ class Rom:
             grid.append(row)
             ogrid.append(orow)
         res.update({"x": x, "y": y, "values": grid, "orig": ogrid, "rows": ny, "cols": nx})
+        if self.other is not None:
+            fmt, size, _, _ = STORAGE.get(sc.get("storagetype", "uint8"), STORAGE["uint8"])
+            to = make_expr(sc.get("toexpr"))
+            ov = [to(self._read(self.other, addr + i * size, fmt, size)) for i in range(count)]
+            res["other"] = [[ov[(c * ny + r) if swap else (r * nx + c)] for c in range(nx)] for r in range(ny)]
         return res
+
+    # --- сравнение с другой прошивкой ---
+    def set_compare(self, data, filename):
+        if data is None:
+            self.other, self.other_name, self.other_id = None, None, None
+            return self.compare()
+        if len(data) != len(self.original):
+            raise RomError("Файлы разного размера (%d и %d КБ) — это прошивки для разных блоков, сравнивать нельзя"
+                           % (len(self.original) // 1024, len(data) // 1024))
+        hits = self.lib.identify(data)
+        self.other, self.other_name = bytes(data), filename
+        self.other_id = hits[0] if hits else self.lib.guess_id(data)
+        return self.compare()
+
+    def compare(self):
+        if self.other is None:
+            return {"active": False, "tables": []}
+        tables, known = [], set()
+        if self.defs:
+            for name in self.defs["order"]:
+                t = self.defs["tables"][name]
+                if not t.get("address"):
+                    continue
+                try:
+                    regions = self._regions(t)
+                except Exception:
+                    continue
+                diff = 0
+                for a, n, _ in regions:
+                    if a is None:
+                        continue
+                    known.update(range(a, a + n))
+                    diff += sum(1 for i in range(a, min(a + n, len(self.data))) if self.data[i] != self.other[i])
+                if diff:
+                    tables.append(name)
+        if self.checksum_at is not None:
+            known.update(range(self.checksum_at, self.checksum_at + 14 * 12))
+        total = [i for i in range(len(self.data)) if self.data[i] != self.other[i]]
+        return {"active": True, "file": self.other_name, "id": self.other_id,
+                "same_id": self.other_id == (self.xmlid or self.guess), "tables": tables,
+                "bytes": len(total), "outside": sum(1 for i in total if i not in known)}
 
     def _index(self, t, r, c, nx, ny):
         swap = (t.get("swapxy") or "").lower() == "true"

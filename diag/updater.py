@@ -21,7 +21,7 @@ DEFAULT_SOURCES = {
 
 KEEP = {".gitignore", "data/modules.json", "data/dtc_custom.json", "data/learned.json", "data/update_sources.json",
         "data/settings.json", "data/sync.json", "data/service_backup.json", "data/kb_modules.json",
-        "data/kb_codes.json"}
+        "data/kb_codes.json", "data/kb_fixes.json"}
 
 
 def _get(url, timeout=30):

@@ -101,8 +101,36 @@ table.map td{color:#0b0f17;font-weight:600;cursor:cell}
 table.map .sel{outline:2px solid #fff;outline-offset:-2px}
 table.map .chg{box-shadow:inset 0 0 0 2px var(--warn)}
 table.map th.chg{color:var(--warn)}
+table.map .oth{box-shadow:inset 0 0 0 2px #2f7bff}
+table.map .chg.oth{box-shadow:inset 0 0 0 2px var(--warn),inset 0 0 0 4px #2f7bff}
+.romlist .it .dif{width:7px;height:7px;border-radius:50%;background:var(--accent);flex:none}
 .romtools{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:12px}
 .romtools input{width:110px}
+.mon{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:6px 16px;margin-top:10px}
+.mon div{display:flex;gap:8px;align-items:center;font-size:13px}
+.mon i{width:9px;height:9px;border-radius:50%;background:var(--ok);flex:none}.mon i.no{background:var(--warn)}
+.chk{display:flex;gap:10px;align-items:flex-start;margin-top:8px}
+.chk i{width:10px;height:10px;border-radius:50%;margin-top:5px;flex:none;background:var(--ok)}
+.chk i.warn{background:var(--warn)}.chk i.bad{background:var(--bad)}.chk i.info{background:var(--accent2)}
+.bar06{height:6px;background:var(--panel2);border-radius:6px;overflow:hidden;min-width:90px}
+.bar06 b{display:block;height:100%;background:var(--ok)}.bar06 b.warn{background:var(--warn)}.bar06 b.bad{background:var(--bad)}
+.big{font-size:34px;font-weight:700;font-variant-numeric:tabular-nums}
+.kv{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:8px;margin-top:10px}
+.kv div{background:var(--panel2);border-radius:10px;padding:8px 12px}.kv .k{color:var(--muted);font-size:12px}.kv .v{font-weight:650}
+#liveTable tr{cursor:pointer}#liveTable tr.pick td:nth-child(2){color:var(--accent2);font-weight:600}
+#chartLegend span{display:inline-flex;align-items:center;gap:6px;margin-right:14px;font-size:12px;cursor:pointer}
+#chartLegend i{width:10px;height:10px;border-radius:3px;display:inline-block}
+@media print{
+  nav,.chips,.toast,.modal,#updBanner,button,.noprint,#scanProg,details summary{display:none!important}
+  html,body{background:#fff!important;color:#000!important;height:auto}
+  .app{display:block;height:auto} main{overflow:visible;padding:0} header{position:static;background:none}
+  .section{display:none!important} #s-scan{display:block!important}
+  header,#s-scan>.card:first-child{display:none!important}
+  .card,.dtc,.kv>div{background:#fff!important;border:1px solid #bbb!important;color:#000!important;break-inside:avoid}
+  .muted,.tag,.stat .k,.kv .k,.dtc ul{color:#444!important} .tag{border-color:#999!important;background:#fff!important}
+  .notice{background:#fff!important;color:#000!important;border:1px solid #999!important}
+  #printHead{display:block!important}
+}
 body.lite *{transition:none!important;animation:none!important}
 body.lite .progress i{transition:none}
 @media(max-width:800px){.app{grid-template-columns:1fr}nav{flex-direction:row;overflow:auto}.brand,nav .foot{display:none}}
@@ -177,6 +205,8 @@ body.lite .progress i{transition:none}
             <h2 style="margin:0">Полное сканирование</h2>
             <div class="muted">Ошибки двигателя и АКПП по OBD-II, затем поиск всех блоков на шине CAN и чтение их ошибок.</div>
           </div>
+          <select id="histSel" class="noprint" onchange="openHistory(this.value)" title="Прошлые сканы" style="max-width:250px"></select>
+          <button class="ghost" onclick="window.print()" title="Напечатать отчёт или сохранить в PDF">🖨 Печать / PDF</button>
           <button id="btnScan" onclick="startScan()">Сканировать</button>
         </div>
         <div id="scanProg" style="display:none">
@@ -184,7 +214,10 @@ body.lite .progress i{transition:none}
           <div class="muted" style="margin-top:8px" id="progText"></div>
         </div>
       </div>
+      <div id="printHead" style="display:none"></div>
+      <div id="scanBanner"></div>
       <div class="grid g4" style="margin-top:14px" id="summary"></div>
+      <div id="scanExtra"></div>
       <div id="modules"></div>
     </section>
 
@@ -200,7 +233,39 @@ body.lite .progress i{transition:none}
           <span class="muted" id="liveInfo"></span>
         </div>
       </div>
+      <div class="grid g2" style="margin-top:14px">
+        <div class="card">
+          <div class="row"><h2 style="margin:0;flex:1">Бортовой компьютер</h2>
+            <input id="fuelPrice" type="number" min="0" placeholder="цена, ₸/л" style="width:120px" onchange="try{localStorage.fuelPrice=this.value}catch(e){};renderTrip()">
+            <button class="ghost" style="padding:6px 10px" onclick="tripReset()">Сброс</button></div>
+          <div class="kv" id="tripBox"><div class="muted" style="background:none">Запустите датчики — расход считается по расходу воздуха.</div></div>
+          <div class="muted" style="font-size:12px;margin-top:8px">Оценка по датчику воздуха, точность примерно ±10–15%.</div>
+        </div>
+        <div class="card">
+          <div class="row"><h2 style="margin:0;flex:1">Замер разгона</h2>
+            <button id="btnAccel" onclick="accelToggle()">Начать</button></div>
+          <div class="row" style="margin-top:10px;gap:26px">
+            <div><div class="muted" style="font-size:12px">СКОРОСТЬ</div><div class="big" id="acSpeed">0</div></div>
+            <div><div class="muted" style="font-size:12px">0–60 км/ч</div><div class="big" id="ac60">—</div></div>
+            <div><div class="muted" style="font-size:12px">0–100 км/ч</div><div class="big" id="ac100">—</div></div>
+          </div>
+          <div class="muted" id="acText" style="margin-top:6px">Остановитесь, нажмите «Начать» и разгоняйтесь. Только на закрытой площадке; на экран смотрит пассажир.</div>
+        </div>
+      </div>
+      <div class="card" style="margin-top:14px">
+        <div class="row"><h2 style="margin:0;flex:1">Здоровье Subaru</h2>
+          <button class="ghost" onclick="loadHealth()">Проверить сейчас</button></div>
+        <div id="healthBox" class="muted" style="margin-top:6px">Главные показатели двигателя, коробки и полного привода с оценкой «норма / внимание». Лучше проверять на прогретом заведённом двигателе.</div>
+      </div>
       <div class="gauges" id="gauges" style="margin-top:14px"></div>
+      <div class="card" id="chartCard" style="margin-top:14px;display:none">
+        <div class="row"><h2 style="margin:0;flex:1">График</h2>
+          <span class="muted" style="font-size:12px">последние <span id="chartSpan">0</span> с · у каждой линии своя шкала</span>
+          <button class="ghost" style="padding:5px 10px" onclick="chartKeys=[];drawChart();renderTable()">Убрать все</button></div>
+        <div id="chartLegend" style="margin:8px 0"></div>
+        <canvas id="chart" style="width:100%;height:240px;display:block"></canvas>
+      </div>
+      <p class="muted" style="margin:10px 4px 0;font-size:12px">Нажмите на датчик в таблице, чтобы добавить его на график (до 4 линий).</p>
       <div class="card" style="margin-top:14px;padding:6px 8px">
         <table><thead><tr><th>Блок</th><th>Датчик</th><th>Значение</th><th>Мин</th><th>Макс</th><th>Ед.</th></tr></thead>
           <tbody id="liveTable"><tr><td colspan="6" class="empty">Нажмите «Запустить»</td></tr></tbody></table>
@@ -244,6 +309,7 @@ body.lite .progress i{transition:none}
     <!-- ОБНОВЛЕНИЯ -->
     <section class="section" id="s-rom">
       <input type="file" id="romFile" accept=".bin,.rom,.hex,.srf" style="display:none" onchange="romOpen(this.files[0])">
+      <input type="file" id="romFile2" accept=".bin,.rom,.hex,.srf" style="display:none" onchange="romCompare(this.files[0])">
       <div id="romEmpty" class="grid g2">
         <div class="card">
           <h2>Редактор прошивки блока двигателя</h2>
@@ -273,6 +339,7 @@ body.lite .progress i{transition:none}
             </div>
             <div class="row">
               <button class="ghost" onclick="$('#romFile').click()">📂 Открыть другой</button>
+              <button class="ghost" onclick="$('#romFile2').click()" title="Показать, чем эта прошивка отличается от другого файла">⇄ Сравнить с файлом</button>
               <button class="ghost" onclick="romRevertAll()">↺ Отменить все правки</button>
               <button id="btnRomSave" onclick="romSave()">💾 Сохранить изменённую копию</button>
             </div>
@@ -284,6 +351,8 @@ body.lite .progress i{transition:none}
             <input id="romSearch" placeholder="Поиск таблицы…" style="width:100%" oninput="romRenderList()">
             <label class="muted" style="display:flex;gap:6px;align-items:center;margin:8px 2px;font-size:12px">
               <input type="checkbox" id="romOnlyChg" onchange="romRenderList()" style="padding:0"> только изменённые</label>
+            <label class="muted" id="romOnlyDifBox" style="display:none;gap:6px;align-items:center;margin:8px 2px;font-size:12px">
+              <input type="checkbox" id="romOnlyDif" onchange="romRenderList()" style="padding:0"> только отличия от второго файла</label>
             <div id="romList"></div>
           </div>
           <div class="card" id="romTableCard">
@@ -430,7 +499,9 @@ function setStatus(s){
   $('#chipConn').classList.toggle('on', s.connected);
   $('#chipVolt').innerHTML = 'АКБ: <b>' + (s.voltage ? s.voltage + ' В' : '—') + '</b>';
   $('#chipVolt').classList.toggle('on', !!s.voltage && s.voltage >= 12);
-  if (s.vin) $('#chipVin').innerHTML = 'VIN: <b>' + esc(s.vin) + '</b>';
+  if (s.vin){ $('#chipVin').innerHTML = 'VIN: <b>' + esc(s.vin) + '</b>'; $('#chipVin').title = s.vin_info ? s.vin_info.text : ''; }
+  wasLost = !!s.lost;
+  if (s.lost && s.last_device && !reconnecting) tryReconnect(s.last_device);
   $('#btnConnect').disabled = s.connected; $('#btnDisconnect').disabled = !s.connected;
   if (s.defs) $('#defsInfo').textContent = 'База Subaru: v' + s.defs_version;
   if (s.connected && s.slow && !window._slowWarned){ window._slowWarned = true;
@@ -447,9 +518,82 @@ async function disconnect(){
   try{ setStatus(await api('/api/disconnect', {})); }catch(e){ toast(e.message, true) }
 }
 setInterval(() => fetch('/api/ping').catch(()=>{}), 5000);
-setInterval(async () => { if (connected && !liveTimer){ try{ setStatus(await api('/api/status')) }catch(e){} } }, 5000);
+window.addEventListener('beforeprint', () => document.querySelectorAll('#s-scan details').forEach(d => d.open = true));
+setInterval(async () => { if ((connected || wasLost) && !liveTimer && !reconnecting){ try{ setStatus(await api('/api/status')) }catch(e){} } }, 5000);
 
 // ---------- Диагностика ----------
+let wasLost = false, reconnecting = false;
+async function tryReconnect(dev){
+  reconnecting = true; toast('Связь с адаптером потеряна. Пробую переподключиться…', true);
+  for (let i = 0; i < 12 && wasLost; i++){
+    await new Promise(r => setTimeout(r, 5000));
+    try{ const s = await api('/api/connect', {device: dev}); reconnecting = false; setStatus(s); toast('Адаптер снова подключён'); return; }catch(e){}
+    try{ const s = await api('/api/status'); if (!s.lost){ wasLost = false; break; } }catch(e){}
+  }
+  reconnecting = false;
+  if (wasLost) toast('Не удалось переподключиться. Проверьте кабель и нажмите «Подключиться».', true);
+}
+function sendFix(code){
+  const text = prompt('Что помогло от ошибки ' + code + '? Коротко, например: «Замена заднего датчика кислорода».');
+  if (!text) return;
+  api('/api/fix', {code, text}).then(() => toast('Спасибо! После проверки это увидят другие пользователи.')).catch(e => toast(e.message, true));
+}
+async function loadHistory(){
+  try{
+    const h = await api('/api/history');
+    $('#histSel').innerHTML = '<option value="">История сканов (' + h.scans.length + ')</option>' + h.scans.map(x =>
+      '<option value="' + esc(x.file) + '">' + esc(x.time) + ' · ' + x.total_codes + ' ош.' + (x.vin ? ' · …' + esc(x.vin.slice(-6)) : '') + '</option>').join('');
+  }catch(e){}
+}
+async function openHistory(file){
+  if (!file) return;
+  try{ renderScan(await api('/api/history/get?file=' + encodeURIComponent(file))); }catch(e){ toast(e.message, true); }
+  $('#histSel').value = '';
+}
+const LV = {ok:'Замечаний нет', warn:'Есть на что обратить внимание', bad:'Есть серьёзные замечания'};
+function extraHtml(r){
+  let h = '';
+  const ck = r.checkup;
+  if (ck) h += '<div class="card" style="margin-top:14px;border-color:' + (ck.level === 'bad' ? '#5b2323' : ck.level === 'warn' ? '#5b4a1c' : '#1d4d2e') + '">' +
+    '<div class="row"><h2 style="margin:0;flex:1">Вывод по машине</h2><span class="tag ' + (ck.level === 'ok' ? 'ok' : 'bad') + '"' +
+    (ck.level === 'warn' ? ' style="color:var(--warn);border-color:#5b4a1c"' : '') + '>' + LV[ck.level] + '</span></div>' +
+    ck.items.map(i => '<div class="chk"><i class="' + i.level + '"></i><div>' + esc(i.text) + '</div></div>').join('') +
+    '<div class="muted" style="font-size:12px;margin-top:10px">Это то, что сообщают блоки управления. Кузов, подвеску, течи и состояние двигателя сканер не видит — их смотрят отдельно.</div></div>';
+  if (r.vin_info) h += '<div class="card" style="margin-top:14px"><b>Автомобиль:</b> ' + esc(r.vin_info.text) + '</div>';
+  const d = r.diff;
+  if (d) h += '<div class="card" style="margin-top:14px"><h2>Что изменилось с прошлого скана (' + esc(d.prev_time) + ')</h2>' +
+    (d.new.length || d.gone.length ? '' : '<div class="muted">Ничего: те же ошибки, что и в прошлый раз (' + d.same + ').</div>') +
+    (d.new.length ? '<div style="margin-top:6px"><span class="tag bad">Появились: ' + d.new.length + '</span> ' + d.new.map(c => '<span class="tag" title="' + esc(c.module + ': ' + c.title) + '">' + esc(c.code) + '</span>').join(' ') + '</div>' : '') +
+    (d.gone.length ? '<div style="margin-top:6px"><span class="tag ok">Ушли: ' + d.gone.length + '</span> ' + d.gone.map(c => '<span class="tag" title="' + esc(c.module + ': ' + c.title) + '">' + esc(c.code) + '</span>').join(' ') + '</div>' : '') + '</div>';
+  const rd = r.readiness;
+  if (rd){
+    const kv = [['Пробег после сброса ошибок', rd.km_since_clear, 'км'], ['Прогревов после сброса', rd.warmups_since_clear, ''],
+      ['Время после сброса', rd.min_since_clear, 'мин'], ['Пробег с горящим Check Engine', rd.km_with_mil, 'км']].filter(x => x[1] !== undefined && x[1] !== null);
+    h += '<div class="card" style="margin-top:14px"><div class="row"><h2 style="margin:0;flex:1">Готовность мониторов (самопроверки двигателя)</h2>' +
+      '<span class="tag ' + (rd.not_ready ? 'bad' : 'ok') + '">' + (rd.not_ready ? 'Не пройдено: ' + rd.not_ready : 'Все пройдены') + '</span></div>' +
+      (rd.recently_cleared ? '<div class="notice" style="margin-top:10px"><b>Похоже, ошибки недавно стирали</b> (или снимали аккумулятор). ' +
+        'Блок ещё не успел перепроверить системы, поэтому отсутствие ошибок сейчас ничего не гарантирует. При покупке машины это повод насторожиться: проедьте 50–100 км и просканируйте ещё раз.</div>' : '') +
+      '<div class="mon">' + rd.monitors.map(m => '<div><i class="' + (m.done ? '' : 'no') + '"></i><span>' + esc(m.name) + (m.done ? '' : ' — <span style="color:var(--warn)">не пройден</span>') + '</span></div>').join('') + '</div>' +
+      (kv.length ? '<div class="kv">' + kv.map(x => '<div><div class="k">' + x[0] + '</div><div class="v">' + esc(x[1]) + ' ' + x[2] + '</div></div>').join('') + '</div>' : '') + '</div>';
+  }
+  const m6 = r.mode06;
+  if (m6) h += '<div class="card" style="margin-top:14px"><div class="row"><h2 style="margin:0;flex:1">Самопроверки блока двигателя (Mode 06)</h2>' +
+    '<span class="tag ' + (m6.bad ? 'bad' : m6.warn ? '' : 'ok') + '"' + (!m6.bad && m6.warn ? ' style="color:var(--warn);border-color:#5b4a1c"' : '') + '>' + (m6.bad ? 'Не пройдено: ' + m6.bad : m6.warn ? 'На грани: ' + m6.warn : 'Всё в норме') + '</span></div>' +
+    '<div class="muted" style="font-size:13px">Блок сам измеряет узлы и сравнивает с порогом. Здесь видно, сколько запаса осталось, ещё до появления ошибки.</div>' +
+    '<table style="margin-top:8px"><thead><tr><th>Проверка</th><th>Измерено</th><th>Допустимо</th><th>Запас израсходован</th></tr></thead><tbody>' +
+    m6.tests.map(t => '<tr><td>' + esc(t.name) + '</td><td class="num">' + esc(t.value) + ' ' + esc(t.unit) + '</td><td class="muted">' +
+      (t.misfire ? '—' : (t.min !== null ? 'от ' + t.min + ' ' : '') + (t.max !== null ? 'до ' + t.max : '')) + '</td><td>' +
+      (t.misfire ? (t.value > 0 ? '<span style="color:var(--warn)">были пропуски</span>' : '<span class="muted">нет пропусков</span>')
+        : t.status === 'bad' ? '<span style="color:var(--bad)">не пройдено</span>'
+        : t.used === null ? '<span class="muted">в норме</span>'
+        : '<div class="row" style="gap:8px;flex-wrap:nowrap"><div class="bar06" style="flex:1"><b class="' + t.status + '" style="width:' + Math.max(3, Math.min(100, t.used)) + '%"></b></div><span style="width:44px;text-align:right">' + t.used + '%</span></div>') +
+      '</td></tr>').join('') + '</tbody></table></div>';
+  const fz = r.freeze;
+  if (fz) h += '<div class="card" style="margin-top:14px"><h2>Стоп-кадр: условия в момент ошибки <span class="code" style="font-family:Consolas,monospace">' + esc(fz.code) + '</span></h2>' +
+    '<div class="muted">' + esc(fz.title || '') + ' — блок двигателя запомнил показания датчиков в тот момент, когда записал эту ошибку.</div>' +
+    '<div class="kv">' + fz.items.map(i => '<div><div class="k">' + esc(i.name) + '</div><div class="v">' + esc(fmt(i.value)) + ' ' + esc(i.unit) + '</div></div>').join('') + '</div></div>';
+  return h;
+}
 async function startScan(){
   if (!connected) return toast('Сначала подключите адаптер', true);
   $('#btnScan').disabled = true; $('#scanProg').style.display = 'block';
@@ -460,7 +604,7 @@ async function startScan(){
     if (s.running) return setTimeout(poll, 400);
     $('#btnScan').disabled = false;
     if (s.error) return toast(s.error, true);
-    renderScan(s.result);
+    renderScan(s.result); loadHistory();
     if (s.result.ask_consent) askConsent();
   };
   poll();
@@ -474,7 +618,11 @@ function renderScan(r){
     ['Блоков найдено', r.modules.length], ['Ошибок всего', r.total_codes],
     ['Блоков с ошибками', bad], ['Напряжение', r.voltage ? r.voltage + ' В' : '—']
   ].map(([k,v]) => `<div class="card stat"><div class="k">${k}</div><div class="v">${v}</div></div>`).join('');
-  $('#navBadge').style.display = r.total_codes ? 'inline' : 'none'; $('#navBadge').textContent = r.total_codes;
+  if (!r.archived){ $('#navBadge').style.display = r.total_codes ? 'inline' : 'none'; $('#navBadge').textContent = r.total_codes; }
+  $('#scanBanner').innerHTML = r.archived ? '<div class="notice info" style="margin-top:14px">Это сохранённый скан от <b>' + esc(r.time) +
+    '</b>. Стирать ошибки отсюда нельзя — для этого сделайте новый скан.</div>' : '';
+  $('#printHead').innerHTML = '<h2 style="font-size:20px">Отчёт диагностики SubaruDiag</h2><p>Дата: ' + esc(r.time) + (r.vin ? ' · VIN: ' + esc(r.vin) : '') + '</p>';
+  $('#scanExtra').innerHTML = extraHtml(r);
   if (!r.modules.length){
     $('#modules').innerHTML = '<div class="card empty" style="margin-top:14px">Ни один блок не ответил. Проверьте зажигание и кабель.</div>';
     return;
@@ -487,8 +635,8 @@ function renderScan(r){
           <div class="muted" style="font-size:12px">Адрес 0x${m.id} · ${esc(m.protocol)}${m.ecu_id ? ' · ECU ID ' + esc(m.ecu_id) : ''}${m.mil ? ' · <span style="color:var(--warn)">Check Engine горит</span>' : ''}</div>
           ${m.note ? `<div class="muted" style="font-size:12px;color:var(--warn)">${esc(m.note)}</div>` : ''}</div>
         <span class="tag ${m.codes.length ? 'bad' : 'ok'}">${m.codes.length ? m.codes.length + ' ош.' : 'Ошибок нет'}</span>
-        ${m.codes.length ? `<button class="ghost" onclick="askClear(${esc(JSON.stringify({id:m.id,name:m.name}))})">Стереть</button>` : ''}
-        ${m.ssm ? `<button class="ghost" title="Ошибки + обученные значения ЭБУ" onclick="askReset(${esc(JSON.stringify({id:m.id,name:m.name}))})">Сброс памяти</button>` : ''}
+        ${m.codes.length && !r.archived ? `<button class="ghost" onclick="askClear(${esc(JSON.stringify({id:m.id,name:m.name}))})">Стереть</button>` : ''}
+        ${m.ssm && !r.archived ? `<button class="ghost" title="Ошибки + обученные значения ЭБУ" onclick="askReset(${esc(JSON.stringify({id:m.id,name:m.name}))})">Сброс памяти</button>` : ''}
       </div>
       ${m.codes.map(c => dtcCard(c)).join('')}
     </div>`).join('') +
@@ -501,7 +649,9 @@ function dtcCard(c){
       ${c.source ? `<span class="tag" title="Откуда получен код">${esc(c.source)}</span>` : ''}
       ${c.known ? '' : '<span class="tag">нет в базе</span>'}</div>
     <div style="margin-top:6px">${esc(c.title)}</div>
-    <details><summary>Что проверить</summary><ul>${c.checks.map(x => `<li>${esc(x)}</li>`).join('')}</ul></details>
+    ${(c.fixes || []).length ? `<div style="margin-top:6px;font-size:13px"><span class="muted">Другим помогло:</span> ${c.fixes.map(f => `<span class="tag">${esc(f.fix)} · ${f.votes}</span>`).join(' ')}</div>` : ''}
+    <details><summary>Что проверить</summary><ul>${c.checks.map(x => `<li>${esc(x)}</li>`).join('')}</ul>
+      <a class="noprint" style="cursor:pointer;color:var(--accent2);font-size:13px" onclick="sendFix('${esc(c.code)}')">✔ Починил — рассказать, что помогло</a></details>
   </div></div>`;
 }
 function askClear(m){
@@ -562,12 +712,15 @@ function toggleLive(){
         if (typeof v.value !== 'number') continue;
         const k = e.id + v.pid, mm = minmax[k] || (minmax[k] = {min:v.value, max:v.value});
         mm.min = Math.min(mm.min, v.value); mm.max = Math.max(mm.max, v.value);
+        const hs = hist[k] || (hist[k] = []); hs.push([lastLive.time, v.value]); if (hs.length > 900) hs.shift();
       }
+      drawChart(); tripTick();
       if (rec) samples.push(lastLive);
       if (lite) $('#gauges').innerHTML = ''; else renderGauges();
       renderTable();
       $('#liveInfo').textContent = `обновление ${Math.round(performance.now() - t0)} мс` + (rec ? ` · записано ${samples.length}` : '');
-    }catch(e){ toast(e.message, true); }
+    }catch(e){ toast(e.message, true);
+      try{ const st = await api('/api/status'); setStatus(st); if (!st.connected && liveTimer){ toggleLive(); return; } }catch(e2){} }
     if (liveTimer) liveTimer = setTimeout(tick, lite ? 1200 : 300);
   };
   liveTimer = setTimeout(tick, 0);
@@ -604,11 +757,102 @@ function renderTable(){
   const q = $('#filter').value.toLowerCase(), rows = [];
   for (const e of lastLive.ecus) for (const v of e.values){
     if (q && !(v.name.toLowerCase().includes(q) || e.name.toLowerCase().includes(q))) continue;
-    const mm = minmax[e.id + v.pid];
-    rows.push(`<tr><td class="muted">${esc(e.name)}</td><td>${esc(v.name)}</td><td class="num">${esc(fmt(v.value))}</td>
+    const mm = minmax[e.id + v.pid], key = e.id + v.pid, num = typeof v.value === 'number';
+    chartNames[key] = v.name + (v.unit ? ', ' + v.unit : '');
+    rows.push(`<tr ${num ? `onclick="toggleChart('${esc(key)}')"` : ''} class="${chartKeys.includes(key) ? 'pick' : ''}"><td class="muted">${esc(e.name)}</td><td>${esc(v.name)}</td><td class="num">${esc(fmt(v.value))}</td>
       <td class="muted">${mm ? fmt(mm.min) : ''}</td><td class="muted">${mm ? fmt(mm.max) : ''}</td><td class="muted">${esc(v.unit)}</td></tr>`);
   }
   $('#liveTable').innerHTML = rows.join('') || '<tr><td colspan="6" class="empty">Нет данных</td></tr>';
+}
+// ---- бортовой компьютер ----
+let trip = {km:0, l:0, s:0, last:null, inst:null, speed:0};
+function tripReset(){ trip = {km:0, l:0, s:0, last:null, inst:null, speed:0}; renderTrip(); }
+function tripTick(){
+  const eng = (lastLive.ecus || []).find(e => e.id === '7E0'); if (!eng) return;
+  const get = pid => { const v = eng.values.find(x => x.pid === pid); return v && typeof v.value === 'number' ? v.value : null; };
+  const maf = get('10'), rate = get('5E'), speed = get('0D') || 0;
+  const lph = rate !== null ? rate : maf !== null ? maf * 3600 / (14.7 * 745) : null;   // бензин: 14,7 кг воздуха на кг, 745 г/л
+  if (lph === null) return;
+  const dt = trip.last ? Math.min(lastLive.time - trip.last, 5) : 0; trip.last = lastLive.time;
+  trip.km += speed * dt / 3600; trip.l += lph * dt / 3600; trip.s += dt; trip.inst = lph; trip.speed = speed;
+  renderTrip();
+}
+function renderTrip(){
+  if (trip.inst === null) return;
+  const price = parseFloat($('#fuelPrice').value) || 0, f = (x, d) => x.toFixed(d);
+  const cells = [
+    [trip.speed > 3 ? 'Мгновенный расход' : 'Расход на месте', trip.speed > 3 ? f(trip.inst / trip.speed * 100, 1) + ' л/100 км' : f(trip.inst, 2) + ' л/ч'],
+    ['Средний расход', trip.km > 0.05 ? f(trip.l / trip.km * 100, 1) + ' л/100 км' : '—'],
+    ['Пройдено', f(trip.km, 2) + ' км'], ['Израсходовано', f(trip.l, 3) + ' л'],
+    ['Время', Math.floor(trip.s / 60) + ' мин ' + Math.round(trip.s % 60) + ' с']];
+  if (price) cells.push(['Стоимость поездки', Math.round(trip.l * price) + ' ₸']);
+  $('#tripBox').innerHTML = cells.map(c => '<div><div class="k">' + c[0] + '</div><div class="v">' + c[1] + '</div></div>').join('');
+}
+try{ if (localStorage.fuelPrice) document.addEventListener('DOMContentLoaded', () => $('#fuelPrice').value = localStorage.fuelPrice); }catch(e){}
+// ---- замер разгона ----
+let accelTimer = null;
+const AC_TEXT = {wait_stop:'Остановите машину полностью…', armed:'Готово! Разгоняйтесь.', running:'Идёт замер…', done:'Замер окончен.', stopped:'Замер остановлен.', idle:''};
+async function accelToggle(){
+  if (accelTimer){ clearInterval(accelTimer); accelTimer = null; try{ await api('/api/accel/stop', {}); }catch(e){} $('#btnAccel').textContent = 'Начать'; return; }
+  if (!connected) return toast('Сначала подключите адаптер', true);
+  if (liveTimer) toggleLive();
+  try{ await api('/api/accel/start', {}); }catch(e){ return toast(e.message, true); }
+  $('#btnAccel').textContent = 'Стоп'; $('#ac60').textContent = '—'; $('#ac100').textContent = '—';
+  accelTimer = setInterval(async () => {
+    try{
+      const a = await api('/api/accel');
+      $('#acSpeed').textContent = a.speed; $('#acText').textContent = (AC_TEXT[a.state] || '') + (a.error ? ' ' + a.error : '') + (a.state === 'running' ? ' ' + a.elapsed + ' с' : '');
+      if (a.t60 !== null) $('#ac60').textContent = a.t60 + ' с'; if (a.t100 !== null) $('#ac100').textContent = a.t100 + ' с';
+      if (a.state === 'done' || a.state === 'stopped'){ clearInterval(accelTimer); accelTimer = null; $('#btnAccel').textContent = 'Начать'; }
+    }catch(e){}
+  }, 200);
+}
+// ---- здоровье Subaru ----
+async function loadHealth(){
+  if (!connected) return toast('Сначала подключите адаптер', true);
+  const was = !!liveTimer; if (was) toggleLive();
+  $('#healthBox').innerHTML = '<span class="spin"></span> Читаю датчики…';
+  try{
+    const h = await api('/api/health');
+    $('#healthBox').className = '';
+    $('#healthBox').innerHTML = (h.items.length ? '' : '<div class="muted">Блоки не отдали нужные датчики.</div>') + h.items.map(i =>
+      '<div class="chk"><i class="' + i.level + '"></i><div style="flex:1"><b>' + esc(i.name) + ':</b> ' + esc(fmt(i.value)) + ' ' + esc(i.unit) +
+      (i.hint ? ' <span class="muted">— ' + esc(i.hint) + '</span>' : '') + '</div></div>').join('') +
+      '<div class="muted" style="font-size:12px;margin-top:8px">' + (h.running ? 'Двигатель работает.' : 'Двигатель заглушен — часть показателей оценивается только на заведённом.') + '</div>';
+  }catch(e){ $('#healthBox').textContent = e.message; }
+  if (was) toggleLive();
+}
+let hist = {}, chartKeys = [], chartNames = {};
+const CH_COL = ['#58a6ff', '#22c55e', '#f5a524', '#e879f9'];
+function toggleChart(k){
+  const i = chartKeys.indexOf(k);
+  if (i >= 0) chartKeys.splice(i, 1); else { if (chartKeys.length >= 4) return toast('На графике максимум 4 линии', true); chartKeys.push(k); }
+  renderTable(); drawChart();
+}
+function drawChart(){
+  const card = $('#chartCard'); card.style.display = chartKeys.length ? '' : 'none';
+  if (!chartKeys.length) return;
+  const cv = $('#chart'), dpr = window.devicePixelRatio || 1, w = cv.clientWidth, h = cv.clientHeight;
+  if (cv.width !== w * dpr){ cv.width = w * dpr; cv.height = h * dpr; }
+  const g = cv.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, w, h);
+  let t1 = 0, t0 = Infinity;
+  chartKeys.forEach(k => { const a = hist[k] || []; if (a.length){ t1 = Math.max(t1, a[a.length - 1][0]); t0 = Math.min(t0, a[0][0]); } });
+  t0 = Math.max(t0, t1 - 120); const span = Math.max(t1 - t0, 1);
+  $('#chartSpan').textContent = Math.round(span);
+  g.strokeStyle = '#223047'; g.lineWidth = 1; g.beginPath();
+  for (let i = 0; i <= 4; i++){ const y = 8 + (h - 16) * i / 4; g.moveTo(0, y); g.lineTo(w, y); } g.stroke();
+  const leg = [];
+  chartKeys.forEach((k, n) => {
+    const a = (hist[k] || []).filter(p => p[0] >= t0); if (!a.length) return;
+    let lo = Math.min(...a.map(p => p[1])), hi = Math.max(...a.map(p => p[1]));
+    if (hi - lo < 1e-9){ hi += 1; lo -= 1; } const pad = (hi - lo) * .08; lo -= pad; hi += pad;
+    g.strokeStyle = CH_COL[n]; g.lineWidth = 2; g.beginPath();
+    a.forEach((p, i) => { const x = (p[0] - t0) / span * w, y = h - 8 - (p[1] - lo) / (hi - lo) * (h - 16); i ? g.lineTo(x, y) : g.moveTo(x, y); });
+    g.stroke();
+    leg.push('<span onclick="toggleChart(\'' + esc(k) + '\')" title="Убрать с графика"><i style="background:' + CH_COL[n] + '"></i>' + esc(chartNames[k] || k) +
+      ': <b>' + fmt(a[a.length - 1][1]) + '</b> <span class="muted">(' + fmt(Math.min(...a.map(p => p[1]))) + '…' + fmt(Math.max(...a.map(p => p[1]))) + ')</span></span>');
+  });
+  $('#chartLegend').innerHTML = leg.join('');
 }
 function toggleRec(){
   rec = !rec; if (rec) samples = [];
@@ -866,6 +1110,7 @@ loadDevices();
 loadSync();
 setTimeout(() => checkUpdate(false), 2500);
 api('/api/status').then(setStatus).catch(()=>{});
+loadHistory();
 
 // ---------- редактор прошивки ----------
 let ROM = null, romCur = null, romSel = {target:'data', cells:[]}, romAnchor = null, romDrag = false;
@@ -915,22 +1160,32 @@ function romRender(){
   else if (i.candidates.length > 1) pick = '<div class="row muted">Подходят несколько описаний: <select id="romDefSel" onchange="romUseDef(this.value)">' +
     i.candidates.map(c => '<option' + (c === i.xmlid ? ' selected' : '') + '>' + esc(c) + '</option>').join('') + '</select></div>';
   if (!i.can_save && i.xmlid) pick += '<div class="notice" style="margin-top:8px">' + esc(i.why_not) + ' Таблицы можно смотреть, но сохранять изменения нельзя.</div>';
+  const cmp = ROM.compare || {active:false, tables:[]};
+  if (cmp.active) pick += '<div class="notice info" style="margin-top:8px">Сравнение с файлом <b>' + esc(cmp.file) + '</b>' + (cmp.id ? ' (' + esc(cmp.id) + ')' : '') +
+    ': отличается таблиц — <b>' + cmp.tables.length + '</b>, байт — ' + cmp.bytes +
+    (cmp.outside ? ', из них вне известных таблиц — ' + cmp.outside : '') + '. ' +
+    (cmp.same_id ? '' : '<b>ID прошивок разные</b>: адреса таблиц могут не совпадать, сравнение приблизительное. ') +
+    'Отличающиеся ячейки обведены синим. <button class="ghost" style="padding:4px 10px" onclick="romCompare(null)">Убрать сравнение</button></div>';
+  $('#romOnlyDifBox').style.display = cmp.active ? 'flex' : 'none';
+  if (!cmp.active) $('#romOnlyDif').checked = false;
   $('#romDefPick').innerHTML = pick;
   romRenderList();
 }
 function romRenderList(){
   if (!ROM || !ROM.open) return;
   const q = ($('#romSearch').value || '').toLowerCase(), only = $('#romOnlyChg').checked;
+  const difSet = new Set((ROM.compare || {tables:[]}).tables);
   const groups = {};
   ROM.tables.forEach(t => {
     if (q && !(t.name.toLowerCase().includes(q) || t.category_ru.toLowerCase().includes(q))) return;
     if (only && !t.changed) return;
+    if ($('#romOnlyDif').checked && !difSet.has(t.name)) return;
     (groups[t.category_ru] = groups[t.category_ru] || []).push(t);
   });
   const keys = Object.keys(groups).sort();
   $('#romList').innerHTML = keys.length ? keys.map(k => '<div class="cat">' + esc(k) + '</div>' + groups[k].map(t =>
     '<div class="it' + (romCur && romCur.name === t.name ? ' sel' : '') + '" data-n="' + esc(t.name) + '">' +
-    (t.changed ? '<span class="chg"></span>' : '') + '<span>' + esc(t.name) + '</span><span class="ty">' + t.type + '</span></div>').join('')).join('')
+    (t.changed ? '<span class="chg"></span>' : '') + (difSet.has(t.name) ? '<span class="dif"></span>' : '') + '<span>' + esc(t.name) + '</span><span class="ty">' + t.type + '</span></div>').join('')).join('')
     : '<div class="muted" style="padding:10px">Ничего не найдено</div>';
   $('#romList').querySelectorAll('.it').forEach(el => el.onclick = () => romShow(el.dataset.n));
 }
@@ -977,9 +1232,10 @@ function romRenderTable(){
     h += '<tr><th class="ylab' + (ych ? ' chg' : '') + '" data-t="y" data-r="' + r + '"' + (ych ? ' title="было ' + fmtC(ys.format, ys.orig[r]) + '"' : '') + '>' +
       (ys ? (ys.static ? esc(yv) : fmtC(ys.format, yv)) : '') + '</th>';
     for (let c = 0; c < t.cols; c++){
-      const v = t.values[r][c], o = t.orig[r][c], ch = !same(v, o);
-      h += '<td data-r="' + r + '" data-c="' + c + '" class="' + (ch ? 'chg' : '') + '" style="background:' + heat(v, lo, hi) + '"' +
-        (ch ? ' title="было ' + fmtC(t.format, o) + '"' : '') + '>' + fmtC(t.format, v) + '</td>';
+      const v = t.values[r][c], o = t.orig[r][c], ch = !same(v, o), ot = t.other ? t.other[r][c] : v, df = t.other && !same(v, ot);
+      const tip = [ch ? 'было ' + fmtC(t.format, o) : '', df ? 'во втором файле: ' + fmtC(t.format, ot) : ''].filter(Boolean).join(' · ');
+      h += '<td data-r="' + r + '" data-c="' + c + '" class="' + (ch ? 'chg' : '') + (df ? ' oth' : '') + '" style="background:' + heat(v, lo, hi) + '"' +
+        (tip ? ' title="' + tip + '"' : '') + '>' + fmtC(t.format, v) + '</td>';
     }
     h += '</tr>';
   }
@@ -1048,6 +1304,16 @@ function romRevertAll(){
     try { await api('/api/rom/revert', {}); ROM = await api('/api/rom'); if (romCur) await romShow(romCur.name); romRender(); toast('Все правки отменены'); }
     catch(e){ toast(e.message, true); }
   });
+}
+function romCompare(file){
+  const send = async (name, data) => {
+    try { await api('/api/rom/compare', {name, data}); ROM = await api('/api/rom'); romRender(); if (romCur) await romShow(romCur.name);
+          if (data) toast('Отличается таблиц: ' + ROM.compare.tables.length); }
+    catch(e){ toast(e.message, true); }
+    $('#romFile2').value = '';
+  };
+  if (!file) return send('', null);
+  const rd = new FileReader(); rd.onload = () => send(file.name, rd.result.split(',')[1]); rd.readAsDataURL(file);
 }
 async function romUseDef(x){ try { ROM = await api('/api/rom/def', {xmlid:x}); romCur = null; romRender(); $('#romTableCard').innerHTML = '<div class="empty">Выберите таблицу слева</div>'; } catch(e){ toast(e.message, true); } }
 async function romReload(){ try { ROM = await api('/api/rom/reload', {}); romRender(); toast('Описания перечитаны'); } catch(e){ toast(e.message, true); } }

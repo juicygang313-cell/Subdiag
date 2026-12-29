@@ -8,8 +8,10 @@ Apache-2.0, PROTOCOL.md): команды вида «at<буква><проток�
 «ar...», принятые кадры приходят двоичными записями «ar<цифра><len>...».
 Код здесь написан заново по этому описанию.
 """
+import functools
 import os
 import sys
+import threading
 import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib"))
@@ -39,6 +41,21 @@ def list_ports():
     return out
 
 
+def _guard(fn):
+    """Команды к адаптеру идут строго по одной; обрыв связи превращается в понятную ошибку."""
+    @functools.wraps(fn)
+    def wrapper(self, *a, **kw):
+        with self.io_lock:
+            try:
+                return fn(self, *a, **kw)
+            except OP2Error:
+                raise
+            except Exception as e:
+                self.dead = True
+                raise OP2Error("Связь с адаптером потеряна (%s). Проверьте кабель USB и подключитесь заново." % e)
+    return wrapper
+
+
 class OP2CdcTransport:
     def __init__(self, dev_id, on_frame=None):
         self.port = dev_id.split(":", 1)[1]
@@ -54,6 +71,7 @@ class OP2CdcTransport:
         self.kline_max_data = 255
         self.name = "Tactrix OpenPort 2.0 (%s)" % self.port
         self.firmware = None
+        self.io_lock = threading.RLock()
 
     # ---------- поток ----------
     def _fill(self, deadline):
@@ -128,6 +146,7 @@ class OP2CdcTransport:
             return reply
 
     # ---------- жизненный цикл ----------
+    @_guard
     def open(self):
         import serial
         try:
@@ -161,6 +180,7 @@ class OP2CdcTransport:
         self.can_open = True
         self.pairs = ()
 
+    @_guard
     def close(self):
         if not self.ser:
             return
@@ -176,7 +196,8 @@ class OP2CdcTransport:
 
     def read_voltage(self):
         try:
-            r = self._cmd("atr 16", timeout=0.8).split()
+            with self.io_lock:
+                r = self._cmd("atr 16", timeout=0.8).split()
             return round(int(r[2]) / 1000.0, 2)
         except Exception:
             return None
@@ -192,6 +213,7 @@ class OP2CdcTransport:
             self._cmd("atf%d 3 %d 4" % (ISO15765, FRAME_PAD), data)
         self.pairs = pairs
 
+    @_guard
     def request(self, pairs, tx, data, timeout=0.3, expect=None):
         pairs = tuple(pairs)
         self._set_filters(pairs)
@@ -251,6 +273,7 @@ class OP2CdcTransport:
         self._cmd("atf%d 1 0 1" % ISO9141, b"\x00\x00")    # пропускать всё
         self.k_open = True
 
+    @_guard
     def kline(self, packet, timeout=0.6):
         self._open_kline()
         self.frames = []

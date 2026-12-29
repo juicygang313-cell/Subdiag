@@ -6,7 +6,9 @@ import time
 
 import base64
 
-from . import dtc_db, obd, service, updater
+import re
+
+from . import dtc_db, obd, service, updater, vin as vin_db
 from .rom import DefLibrary, Rom, RomError
 from .elm327 import ELMTransport, list_ports
 from .op2cdc import OP2CdcTransport, list_ports as op2_ports
@@ -140,12 +142,14 @@ class App:
             if not opened:
                 t.open()
             self.t = t
+            self.last_dev, self.lost = dev_id, False
             self.device_name = getattr(t, "name", dev_id)
             self.ecu_pids, self.single_only, self.vin, self.ssm = {}, set(), None, {}
             return self.status()
 
     def disconnect(self):
         self.actuator_stop()
+        self.lost = False
         with self.lock:
             if self.t:
                 try:
@@ -156,8 +160,18 @@ class App:
 
     def status(self):
         with self.lock:
+            if self.t and getattr(self.t, "dead", False):      # кабель вынули — честно показываем «не подключён»
+                try:
+                    self.t.close()
+                except Exception:
+                    pass
+                self.t = None
+                self.lost = True
+                self.log.log("INFO", "Связь с адаптером потеряна, отключено")
             volt = self.t.read_voltage() if self.t else None
         return {"connected": self.t is not None, "device": self.device_name, "voltage": volt,
+                "lost": bool(getattr(self, "lost", False)), "last_device": getattr(self, "last_dev", None),
+                "vin_info": vin_db.decode(self.vin),
                 "vin": self.vin, "log": os.path.basename(self.log.path),
                 "slow": bool(self.t and getattr(self.t, "max_payload", 4000) < 8),
                 "defs": self.defs.file, "defs_version": self.defs.version}
@@ -167,7 +181,12 @@ class App:
             raise RuntimeError("Адаптер не подключён")
 
     def _req(self, pairs, tx, data, timeout=0.3):
-        return self.t.request(pairs, tx, data, timeout)
+        try:
+            return self.t.request(pairs, tx, data, timeout)
+        except Exception as e:
+            if isinstance(e, OSError) or "Serial" in type(e).__name__:
+                self.t.dead = True          # кабель вынули: статус покажет «не подключён»
+            raise
 
     # ---------- OBD ----------
     def read_vin(self):
@@ -192,6 +211,263 @@ class App:
             if len(p) >= 3 and p[0] == 0x41 and p[1] == 0x01:
                 info[rx] = {"mil": bool(p[2] & 0x80), "count": p[2] & 0x7F}
         return info
+
+    def read_readiness(self):
+        """Готовность мониторов и счётчики «после сброса ошибок» (блок двигателя)."""
+        pair, tx = [(0x7E0, 0x7E8)], 0x7E0
+        res = self._req(pair, tx, [0x01, 0x01], 0.4)
+        info = obd.parse_readiness(res[0][1]) if res else None
+        if not info:
+            return None
+        extra = {}
+        for pid, key in ((0x31, "km_since_clear"), (0x30, "warmups_since_clear"), (0x4E, "min_since_clear"),
+                         (0x21, "km_with_mil")):
+            r = self._req(pair, tx, [0x01, pid], 0.25)
+            if r and len(r[0][1]) > 2 and r[0][1][0] == 0x41 and r[0][1][1] == pid:
+                extra[key] = obd.decode_pid(pid, list(r[0][1][2:]))[1]
+        info.update(extra)
+        km, warm = extra.get("km_since_clear"), extra.get("warmups_since_clear")
+        recent = (isinstance(km, (int, float)) and km < 100) or (isinstance(warm, (int, float)) and warm < 5)
+        info["recently_cleared"] = bool(recent or (info["not_ready"] >= 2 and km is None and warm is None))
+        return info
+
+    def read_freeze(self):
+        """Стоп-кадр: что показывали датчики в момент, когда блок записал ошибку."""
+        pair, tx = [(0x7E0, 0x7E8)], 0x7E0
+        res = self._req(pair, tx, [0x02, 0x02, 0x00], 0.4)
+        if not res:
+            return None
+        p = res[0][1]
+        if len(p) < 5 or p[0] != 0x42 or p[1] != 0x02 or (p[3] == 0 and p[4] == 0):
+            return None
+        code = obd.decode_dtc(p[3], p[4])
+        pids = []
+        for base in (0x00, 0x20, 0x40):
+            r = self._req(pair, tx, [0x02, base, 0x00], 0.3)
+            if not r or len(r[0][1]) < 7 or r[0][1][0] != 0x42:
+                break
+            got = obd.parse_supported([0x41, base] + list(r[0][1][3:7]), base)
+            pids += got
+            if base + 0x20 not in got:
+                break
+        items = []
+        for pid in pids:
+            if pid in (0x02,) or pid % 0x20 == 0 or pid not in obd.PIDS:
+                continue
+            r = self._req(pair, tx, [0x02, pid, 0x00], 0.3)
+            if r and len(r[0][1]) > 3 and r[0][1][0] == 0x42 and r[0][1][1] == pid:
+                name, value, unit = obd.decode_pid(pid, list(r[0][1][3:]))
+                items.append({"name": name, "value": value, "unit": unit})
+        return {"code": code, "title": dtc_db.lookup(code).get("title", ""), "items": items}
+
+    def read_mode06(self):
+        """Результаты самопроверок блока двигателя с запасом до порога (сервис 06)."""
+        pair, tx = [(0x7E0, 0x7E8)], 0x7E0
+        mids = []
+        for base in (0x00, 0x20, 0x40, 0x60, 0x80, 0xA0):
+            r = self._req(pair, tx, [0x06, base], 0.4)
+            if not r or len(r[0][1]) < 6 or r[0][1][0] != 0x46:
+                break
+            got = obd.parse_supported([0x41, base] + list(r[0][1][2:6]), base)
+            mids += [m for m in got if m % 0x20]
+            if base + 0x20 not in got:
+                break
+        tests = []
+        for mid in mids[:40]:
+            r = self._req(pair, tx, [0x06, mid], 0.4)
+            if r:
+                tests += obd.parse_mode06(r[0][1])
+        if not tests:
+            return None
+        return {"tests": tests, "bad": sum(t["status"] == "bad" for t in tests),
+                "warn": sum(t["status"] == "warn" for t in tests)}
+
+    def read_module_vin(self, tx, rx):
+        """VIN, записанный в самом блоке (UDS 22 F190) — чтобы заметить блок от другой машины."""
+        try:
+            r = self._req([(tx, rx)], tx, [0x22, 0xF1, 0x90], 0.4)
+        except Exception:
+            return None
+        if r and len(r[0][1]) >= 20 and r[0][1][0] == 0x62:
+            raw = bytes(r[0][1][3:20])
+            if all(48 <= b < 91 for b in raw):
+                return raw.decode("ascii")
+        return None
+
+    def _checkup(self, result):
+        """Короткий вывод по машине — удобно при покупке."""
+        items = []
+        add = lambda level, text: items.append({"level": level, "text": text})
+        mods = result["modules"]
+        if any(m.get("mil") for m in mods):
+            add("bad", "Горит лампа Check Engine.")
+        safety = [m for m in mods if m["codes"] and re.search(r"подушк|srs|airbag|abs|vdc", m["name"], re.I)]
+        for m in safety:
+            add("bad", "Ошибки в системе безопасности: %s (%d)." % (m["name"], len(m["codes"])))
+        power = sum(len(m["codes"]) for m in mods if m not in safety)
+        if power:
+            add("warn", "Ошибок в остальных блоках: %d — смотрите список ниже." % power)
+        if any("Постоянная" in c.get("kind", "") for m in mods for c in m["codes"]):
+            add("warn", "Есть «постоянные» коды: сканером их не стереть, блок уберёт их сам только после исправной поездки. "
+                        "Значит, неисправность была недавно.")
+        rd = result.get("readiness")
+        if rd:
+            if rd.get("recently_cleared"):
+                add("bad", "Ошибки недавно стирали (или снимали аккумулятор): блок ещё не перепроверил системы.")
+            elif rd.get("not_ready"):
+                add("warn", "Не пройдено самопроверок: %d." % rd["not_ready"])
+            else:
+                add("ok", "Все самопроверки двигателя пройдены, ошибки давно не стирали.")
+            km = rd.get("km_with_mil")
+            if isinstance(km, (int, float)) and km > 0:
+                add("warn", "С горящим Check Engine машина проехала %d км." % km)
+        m6 = result.get("mode06")
+        if m6:
+            if m6["bad"]:
+                add("bad", "Самопроверки (Mode 06): не пройдено %d." % m6["bad"])
+            near = [t["name"] for t in m6["tests"] if t["status"] == "warn" and not t["misfire"]]
+            if near:
+                add("warn", "На грани порога: %s." % ", ".join(dict.fromkeys(near)))
+            mis = [t["name"].split(": ")[-1] for t in m6["tests"] if t["misfire"] and t["status"] == "warn"]
+            if mis:
+                add("warn", "Блок считал пропуски зажигания: %s." % ", ".join(dict.fromkeys(mis)))
+        vins = {m["id"]: m["vin"] for m in mods if m.get("vin")}
+        other = sorted({v for v in vins.values() if result.get("vin") and v != result["vin"]})
+        if other:
+            add("bad", "VIN в блоках не совпадает с VIN двигателя (%s) — какой-то блок стоит от другой машины." % ", ".join(other))
+        elif len(vins) >= 2:
+            add("ok", "VIN совпадает в %d блоках." % len(vins))
+        v = result.get("voltage")
+        if isinstance(v, (int, float)) and 5 < v < 11.8:
+            add("warn", "Низкое напряжение аккумулятора: %.1f В." % v)
+        if not any(i["level"] != "ok" for i in items):
+            add("ok", "Блоки не сообщают о неисправностях.")
+        level = "bad" if any(i["level"] == "bad" for i in items) else \
+            "warn" if any(i["level"] == "warn" for i in items) else "ok"
+        order = {"bad": 0, "warn": 1, "ok": 2}
+        return {"level": level, "items": sorted(items, key=lambda i: order[i["level"]])}
+
+    # ---------- замер разгона ----------
+    def accel_start(self):
+        with self.lock:
+            self._need()
+            if self.scan_state["running"]:
+                raise RuntimeError("Идёт сканирование")
+            if getattr(self, "accel", None) and self.accel["state"] in ("wait_stop", "armed", "running"):
+                return self.accel
+            self.accel = {"state": "wait_stop", "speed": 0, "t60": None, "t100": None, "elapsed": 0.0, "error": None}
+            if isinstance(self.t, SimTransport):
+                self.t.car.launch_at = None
+        threading.Thread(target=self._accel_loop, daemon=True).start()
+        return self.accel
+
+    def accel_stop(self):
+        a = getattr(self, "accel", None)
+        if a and a["state"] in ("wait_stop", "armed", "running"):
+            a["state"] = "stopped"
+        return a or {"state": "idle"}
+
+    def accel_status(self):
+        return getattr(self, "accel", None) or {"state": "idle"}
+
+    def _accel_loop(self):
+        a, pair = self.accel, [(0x7E0, 0x7E8)]
+        start, prev, limit = None, None, time.time() + 180
+        try:
+            while a["state"] in ("wait_stop", "armed", "running"):
+                if time.time() > limit or time.time() - self.last_ping > 8:
+                    a["state"] = "stopped"
+                    break
+                with self.lock:
+                    r = self._req(pair, 0x7E0, [0x01, 0x0D], 0.2)
+                now = time.time()
+                if not r or len(r[0][1]) < 3 or r[0][1][1] != 0x0D:
+                    continue
+                v = r[0][1][2]
+                a["speed"] = v
+                if a["state"] == "wait_stop":
+                    if v == 0:
+                        a["state"] = "armed"
+                        if isinstance(self.t, SimTransport):
+                            self.t.car.launch_at = now + 2
+                elif a["state"] == "armed":
+                    if v > 0:
+                        start = (prev[0] + now) / 2 if prev else now
+                        a["state"] = "running"
+                if a["state"] == "running":
+                    a["elapsed"] = round(now - start, 1)
+                    for key, mark in (("t60", 60), ("t100", 100)):
+                        if a[key] is None and v >= mark:
+                            t = now
+                            if prev and v > prev[1]:
+                                t = prev[0] + (now - prev[0]) * (mark - prev[1]) / (v - prev[1])
+                            a[key] = round(t - start, 1)
+                    if a["t100"] is not None:
+                        a["state"] = "done"
+                    elif now - start > 60 or (v == 0 and now - start > 3):
+                        a["state"] = "done" if a["t60"] else "stopped"
+                prev = (now, v)
+        except Exception as e:
+            a["error"], a["state"] = str(e), "stopped"
+        finally:
+            if isinstance(self.t, SimTransport):
+                self.t.car.launch_at = None
+
+    # ---------- «здоровье» Subaru: главное на одном экране ----------
+    HEALTH = [
+        # (блок, pid, название, единицы, [(порог, уровень, пояснение)] по возрастанию, проверяются сверху вниз)
+        ("7E0", "05", "Температура двигателя", [(108, "bad", "Перегрев! Остановитесь и проверьте охлаждение."),
+                                                (104, "warn", "Выше нормы — следите за температурой."),
+                                                (75, "ok", "Норма."), (-99, "info", "Двигатель ещё прогревается.")]),
+        ("7E1-SSM", "P104", "Температура масла АКПП", [(125, "bad", "Перегрев коробки — остановитесь, дайте остыть."),
+                                                        (110, "warn", "Горячо: не нагружайте коробку."),
+                                                        (-99, "ok", "Норма.")]),
+        ("7E0-SSM", "P122", "Температура масла двигателя", [(135, "bad", "Перегрев масла."), (125, "warn", "Высокая."),
+                                                             (-99, "ok", "Норма.")]),
+        ("7E0-SSM", "P23", "Коррекция зажигания по детонации", [(-2, "ok", "Детонации нет."),
+                                                                (-5, "warn", "Блок убирает угол: возможна детонация, проверьте топливо и свечи."),
+                                                                (-99, "bad", "Сильная детонация: плохое топливо, перегрев или неисправность.")]),
+        ("7E0", "07", "Долгосрочная коррекция топлива, ряд 1", "trim"),
+        ("7E0", "09", "Долгосрочная коррекция топлива, ряд 2", "trim"),
+        ("7E0-SSM", "P17", "Напряжение бортсети", "volt"),
+        ("7E1-SSM", "P97", "Включение полного привода (муфта)", "info"),
+        ("7E1-SSM", "P96", "Блокировка гидротрансформатора", "info"),
+    ]
+
+    def health(self):
+        data = self.live(True)
+        vals = {(e["id"], v["pid"]): v for e in data["ecus"] for v in e["values"]}
+        rpm = vals.get(("7E0", "0C"), {}).get("value")
+        running = isinstance(rpm, (int, float)) and rpm > 400
+        out = []
+        for ecu, pid, name, rule in self.HEALTH:
+            v = vals.get((ecu, pid))
+            if not v or not isinstance(v["value"], (int, float)):
+                continue
+            x, level, hint = v["value"], "info", ""
+            if rule == "trim":
+                level, hint = ("ok", "Норма.") if abs(x) <= 8 else \
+                    ("warn", "Смесь заметно корректируется: подсос воздуха, ДМРВ или топливо.") if abs(x) <= 15 else \
+                    ("bad", "Коррекция на пределе: ищите подсос воздуха, проверяйте ДМРВ и давление топлива.")
+            elif rule == "volt":
+                if running:
+                    level, hint = ("ok", "Зарядка в норме.") if 13.2 <= x <= 14.9 else \
+                        ("warn", "Зарядка вне нормы (13,2–14,9 В): проверьте генератор и ремень.")
+                else:
+                    level, hint = ("ok", "Аккумулятор в норме.") if x >= 12.2 else \
+                        ("warn", "Аккумулятор разряжен (ниже 12,2 В при заглушенном двигателе).")
+            elif rule != "info":
+                for limit, lv, text in rule:
+                    if x >= limit:
+                        level, hint = lv, text
+                        break
+            out.append({"name": name, "value": x, "unit": v["unit"], "level": level, "hint": hint})
+        return {"items": out, "running": running, "time": data["time"]}
+
+    # ---------- что помогло от ошибки (общая статистика ремонтов) ----------
+    def send_fix(self, code, text):
+        info = vin_db.decode(self.vin) or {}
+        return self.sync.send_fix(code, text, info.get("model") or "")
 
     # ---------- UDS / KWP ----------
     def discover_modules(self, progress=None):
@@ -293,6 +569,16 @@ class App:
                     modules[rx - 8] = {"tx": rx - 8, "rx": rx, "protocol": ["OBD-II"], "codes": list(codes)}
                 for rx in mil:
                     modules.setdefault(rx - 8, {"tx": rx - 8, "rx": rx, "protocol": ["OBD-II"], "codes": []})
+                self._step("Стоп-кадр и готовность мониторов", 8)
+                self.scan_extra = {}
+                for key, fn in (("readiness", self.read_readiness), ("freeze", self.read_freeze),
+                                ("mode06", self.read_mode06)):
+                    try:
+                        self.scan_extra[key] = fn()
+                    except Exception as e:
+                        if getattr(self.t, "dead", False):
+                            raise
+                        self.log.log("SCAN", "%s: не прочитано (%s)" % (key, e))
 
                 self._step("Заводской протокол Subaru (SSM)", 10)
                 self.ssm = {}
@@ -326,6 +612,8 @@ class App:
                     if codes or not m["protocol"]:
                         m["protocol"].append(proto)
                     m["codes"] += codes
+                    if proto.startswith("UDS") or tx in (0x7E0, 0x7E1):
+                        m["vin"] = self.read_module_vin(tx, rx)
                 result = self._finish(modules, voltage, vin, mil)
             self.scan_state.update({"running": False, "step": "Готово", "progress": 100, "result": result})
         except Exception as e:
@@ -334,6 +622,7 @@ class App:
 
     def _describe(self, c):
         c.update(dtc_db.lookup(c["code"]))
+        c["fixes"] = self.sync.fixes_for(c["code"])
         if not c["known"]:
             en = c.get("title_en") or self.defs.title_en(c["code"].split("-")[0])
             if en:
@@ -369,6 +658,16 @@ class App:
             out.append(m)
         result = {"time": time.strftime("%Y-%m-%d %H:%M:%S"), "voltage": voltage, "vin": vin,
                   "modules": out, "total_codes": sum(len(m["codes"]) for m in out)}
+        result["vin_info"] = vin_db.decode(vin)
+        result.update(getattr(self, "scan_extra", None) or {})
+        try:
+            result["checkup"] = self._checkup(result)
+        except Exception as e:
+            self.log.log("SCAN", "Вывод по машине не составлен: %s" % e)
+        try:
+            result["diff"] = self._diff_with_previous(result)
+        except Exception as e:
+            self.log.log("SCAN", "Сравнение с прошлым сканом не удалось: %s" % e)
         self._learn(result)
         try:
             self.sync.send_scan(result, self.device_name)
@@ -380,6 +679,58 @@ class App:
         _save_json(path, result)
         result["report"] = os.path.basename(path)
         return result
+
+    # ---------- история сканов ----------
+    def _report_files(self):
+        names = [n for n in os.listdir(self.reports) if re.match(r"^scan_\d{8}_\d{6}\.json$", n)]
+        return sorted(names, reverse=True)
+
+    def _load_report(self, name):
+        if not re.match(r"^scan_\d{8}_\d{6}\.json$", name or ""):
+            raise RuntimeError("Неверное имя отчёта")
+        with open(os.path.join(self.reports, name), encoding="utf-8") as f:
+            return json.load(f)
+
+    def _diff_with_previous(self, result):
+        """Что появилось и что ушло по сравнению с прошлым сканом этой же машины (по VIN)."""
+        if not result.get("vin"):
+            return None
+        prev = None
+        for name in self._report_files()[:60]:
+            try:
+                r = self._load_report(name)
+            except Exception:
+                continue
+            if r.get("vin") == result["vin"]:
+                prev = r
+                break
+        if not prev:
+            return None
+
+        def codes(r):
+            return {(m["id"], c["code"]): {"module": m["name"], "code": c["code"], "title": c.get("title", "")}
+                    for m in r.get("modules", []) for c in m.get("codes", [])}
+        now, old = codes(result), codes(prev)
+        return {"prev_time": prev.get("time"), "new": [now[k] for k in now if k not in old],
+                "gone": [old[k] for k in old if k not in now], "same": len([k for k in now if k in old])}
+
+    def history(self):
+        out = []
+        for name in self._report_files()[:100]:
+            try:
+                r = self._load_report(name)
+            except Exception:
+                continue
+            out.append({"file": name, "time": r.get("time"), "vin": r.get("vin"),
+                        "total_codes": r.get("total_codes", 0), "modules": len(r.get("modules", []))})
+        return {"scans": out}
+
+    def history_get(self, name):
+        r = self._load_report(name)
+        r["report"] = name
+        r["archived"] = True
+        r["ask_consent"] = False
+        return r
 
     # ---------- обучение: запоминаем всё, что нашли на машинах ----------
     def _learn(self, result):
@@ -872,7 +1223,8 @@ class App:
 
     # ---------- редактор прошивки ----------
     def _rom_dirs(self):
-        dirs = [os.path.join(self.base, "data", "romdefs_custom"), os.path.join(self.base, "romdefs")]
+        dirs = [os.path.join(self.base, "data", "romdefs_custom"), os.path.join(self.base, "romdefs.zip"),
+                os.path.join(self.base, "romdefs")]
         for env in ("PROGRAMFILES(X86)", "PROGRAMFILES"):
             root = os.environ.get(env)
             if root:
@@ -897,6 +1249,7 @@ class App:
         if r:
             res["info"] = r.info()
             res["tables"] = r.table_list()
+            res["compare"] = r.compare()
         return res
 
     def rom_open(self, filename, b64):
@@ -925,6 +1278,10 @@ class App:
             elif r.hits:
                 r.use_def(r.hits[0])
         return self.rom_state()
+
+    def rom_compare(self, filename, b64):
+        r = self._rom_need()
+        return r.set_compare(base64.b64decode(b64) if b64 else None, filename)
 
     def rom_table(self, name):
         return self._rom_need().table(name)

@@ -49,6 +49,17 @@ class Handler(BaseHTTPRequestHandler):
         n = int(self.headers.get("Content-Length") or 0)
         return json.loads(self.rfile.read(n).decode("utf-8")) if n else {}
 
+    def _trusted(self):
+        """Команды принимаются только от окна самой программы: чужой сайт в браузере
+        не должен иметь возможности стереть ошибки, включить механизм или подменить обновление."""
+        ok_hosts = ("127.0.0.1", "localhost")
+        host = (self.headers.get("Host") or "").rsplit(":", 1)[0]
+        origin = self.headers.get("Origin")
+        if host not in ok_hosts or (origin and urlparse(origin).hostname not in ok_hosts):
+            self._send(403, {"error": "Запрос отклонён: он пришёл не из окна программы"})
+            return False
+        return True
+
     def _run(self, fn):
         try:
             self._send(200, fn())
@@ -57,6 +68,8 @@ class Handler(BaseHTTPRequestHandler):
             self._send(400, {"error": str(e)})
 
     def do_GET(self):
+        if not self._trusted():
+            return
         url = urlparse(self.path)
         q = parse_qs(url.query)
         app.last_ping = time.time()
@@ -79,6 +92,10 @@ class Handler(BaseHTTPRequestHandler):
             "/api/sync": app.sync_status,
             "/api/dev": app.sync.dev_overview,
             "/api/rom": app.rom_state,
+            "/api/history": app.history,
+            "/api/health": app.health,
+            "/api/accel": app.accel_status,
+            "/api/history/get": lambda: app.history_get(q.get("file", [""])[0]),
             "/api/rom/table": lambda: app.rom_table(q.get("name", [""])[0]),
             "/api/log": lambda: {"lines": app.log.tail(int(q.get("tail", ["300"])[0])),
                                  "file": os.path.basename(app.log.path)},
@@ -107,8 +124,13 @@ class Handler(BaseHTTPRequestHandler):
         self._send(404, {"error": "not found"})
 
     def do_POST(self):
+        if not self._trusted():
+            return
         url = urlparse(self.path)
-        body = self._body()
+        try:
+            body = self._body()
+        except Exception:
+            return self._send(400, {"error": "Неверный запрос"})
         app.last_ping = time.time()
         routes = {
             "/api/connect": lambda: app.connect(body.get("device", "sim")),
@@ -137,7 +159,11 @@ class Handler(BaseHTTPRequestHandler):
                                                                body.get("severity", "medium"),
                                                                body.get("checks", [])),
             "/api/share": app.make_share_zip,
+            "/api/accel/start": app.accel_start,
+            "/api/accel/stop": app.accel_stop,
+            "/api/fix": lambda: app.send_fix(body["code"], body.get("text", "")),
             "/api/rom/open": lambda: app.rom_open(body.get("name", ""), body.get("data", "")),
+            "/api/rom/compare": lambda: app.rom_compare(body.get("name", ""), body.get("data")),
             "/api/rom/def": lambda: app.rom_use_def(body["xmlid"]),
             "/api/rom/reload": app.rom_reload_defs,
             "/api/rom/set": lambda: app.rom_set(body["name"], body.get("target", "data"), body.get("cells", []),
