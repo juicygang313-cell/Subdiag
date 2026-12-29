@@ -1,0 +1,875 @@
+"""Логика программы: подключение, сканирование блоков, ошибки, датчики, обучение, обновления."""
+import json
+import os
+import threading
+import time
+
+from . import dtc_db, obd, service, updater
+from .elm327 import ELMTransport, list_ports
+from .j2534 import MAX_FILTERS, J2534Transport, list_devices, python_bits
+from .logger import SessionLog
+from .simulator import SimTransport
+from .ssm import SSMClient, read_dtcs
+from .ssm_defs import SSMDefs
+from .ssm_names_ru import UNITS_RU
+from .sync import Sync, SyncError
+
+OBD_PAIRS = [(0x7E0 + i, 0x7E8 + i) for i in range(8)]
+FUNCTIONAL = 0x7DF
+SSM_UNITS = {0x7E0: "Двигатель", 0x7E1: "АКПП"}
+
+
+def scan_candidates():
+    """Все 11-битные адреса диагностики 0x700–0x7F7 (ответ = запрос + 8)."""
+    out = []
+    for tx in range(0x700, 0x7F8):
+        if 0x7D8 <= tx <= 0x7DF or 0x7E8 <= tx <= 0x7EF:
+            continue
+        out.append((tx, tx + 8))
+    return out
+
+
+def _load_json(path, default):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return default
+
+
+def _save_json(path, data):
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, path)
+
+
+class App:
+    def __init__(self, base_dir):
+        self.base = base_dir
+        self.data = os.path.join(base_dir, "data")
+        self.lock = threading.RLock()
+        self.log = SessionLog(os.path.join(base_dir, "logs"))
+        self.reports = os.path.join(base_dir, "reports")
+        os.makedirs(self.reports, exist_ok=True)
+        from .logger import cleanup
+        cleanup(self.reports, "scan_", 200)
+        dtc_db.load_custom(os.path.join(self.data, "dtc_custom.json"))
+        dtc_db.load_kb(os.path.join(self.data, "kb_codes.json"))
+        self.sync = Sync(base_dir, self.log)
+        self.defs = SSMDefs()
+        self.reload_defs()
+        self.t = None
+        self.device_name = None
+        self.ecu_pids = {}
+        self.single_only = set()
+        self.ssm = {}           # tx -> {client, params, switches, kline}
+        self.last_scan = None
+        self.scan_state = {"running": False, "step": "", "progress": 0, "result": None, "error": None}
+        self.vin = None
+        self.last_ping = None
+        self.act = None          # активный тест механизма: {tx, item, stop, thread, until}
+
+    def reload_defs(self):
+        try:
+            ok = self.defs.load(os.path.join(self.data, "romraider"))
+            self.log.log("INFO", "База RomRaider: %s" % (self.defs.file if ok else "не найдена"))
+        except Exception as e:
+            self.log.log("ERR", "База RomRaider не читается: %s" % e)
+
+    # ---------- имена блоков ----------
+    def module_names(self):
+        names = {k.upper(): v for k, v in _load_json(os.path.join(self.data, "kb_modules.json"), {}).items()}
+        names.update({k.upper(): v for k, v in _load_json(os.path.join(self.data, "modules.json"), {}).items()
+                      if not k.startswith("_")})
+        if isinstance(self.t, SimTransport):
+            for k, v in self.t.known_names().items():
+                names.setdefault(k, v)
+        return names
+
+    def name_of(self, tx):
+        return self.module_names().get("%03X" % tx, "Блок 0x%03X (имя не задано)" % tx)
+
+    def set_name(self, module_id, name):
+        path = os.path.join(self.data, "modules.json")
+        d = _load_json(path, {})
+        d[module_id.upper()] = name.strip()
+        _save_json(path, d)
+        return {"ok": True}
+
+    # ---------- подключение ----------
+    def devices(self):
+        devs = [{"id": "sim", "name": "Симулятор (без машины)"}]
+        devs += list_devices()
+        devs += list_ports()
+        return {"devices": devs, "python_bits": python_bits()}
+
+    def connect(self, dev_id):
+        with self.lock:
+            self.disconnect()
+            if dev_id == "sim":
+                t = SimTransport(on_frame=self.log.frame)
+            elif dev_id.startswith(("com:", "tcp:")):
+                t = ELMTransport(dev_id, on_frame=self.log.frame)
+            else:
+                t = J2534Transport(dev_id, on_frame=self.log.frame)
+            self.log.log("INFO", "Подключение: %s" % dev_id)
+            t.open()
+            self.t = t
+            self.device_name = getattr(t, "name", dev_id)
+            self.ecu_pids, self.single_only, self.vin, self.ssm = {}, set(), None, {}
+            return self.status()
+
+    def disconnect(self):
+        self.actuator_stop()
+        with self.lock:
+            if self.t:
+                try:
+                    self.t.close()
+                finally:
+                    self.log.log("INFO", "Отключено")
+            self.t = None
+
+    def status(self):
+        with self.lock:
+            volt = self.t.read_voltage() if self.t else None
+        return {"connected": self.t is not None, "device": self.device_name, "voltage": volt,
+                "vin": self.vin, "log": os.path.basename(self.log.path),
+                "slow": bool(self.t and getattr(self.t, "max_payload", 4000) < 8),
+                "defs": self.defs.file, "defs_version": self.defs.version}
+
+    def _need(self):
+        if not self.t:
+            raise RuntimeError("Адаптер не подключён")
+
+    def _req(self, pairs, tx, data, timeout=0.3):
+        return self.t.request(pairs, tx, data, timeout)
+
+    # ---------- OBD ----------
+    def read_vin(self):
+        for _, p in self._req(OBD_PAIRS, FUNCTIONAL, [0x09, 0x02], 0.6):
+            if p and p[0] == 0x49:
+                self.vin = obd.parse_vin(p)
+                return self.vin
+        return None
+
+    def read_obd_codes(self):
+        out = {}
+        for sid, kind in ((0x03, "Сохранённая"), (0x07, "Ожидающая"), (0x0A, "Постоянная")):
+            for rx, p in self._req(OBD_PAIRS, FUNCTIONAL, [sid], 0.5):
+                if p and p[0] == sid + 0x40:
+                    for code in obd.parse_obd_dtcs(p):
+                        out.setdefault(rx, []).append({"code": code, "kind": kind, "source": "OBD"})
+        return out
+
+    def read_mil(self):
+        info = {}
+        for rx, p in self._req(OBD_PAIRS, FUNCTIONAL, [0x01, 0x01], 0.4):
+            if len(p) >= 3 and p[0] == 0x41 and p[1] == 0x01:
+                info[rx] = {"mil": bool(p[2] & 0x80), "count": p[2] & 0x7F}
+        return info
+
+    # ---------- UDS / KWP ----------
+    def discover_modules(self, progress=None):
+        cands = scan_candidates()
+        if hasattr(self.t, "probe"):
+            return self.t.probe(cands, progress=progress)
+        found = []
+        slow = getattr(self.t, "max_payload", 4000) < 8
+        tmo = 0.1 if slow else 0.06
+        batches = [cands[i:i + MAX_FILTERS] for i in range(0, len(cands), MAX_FILTERS)]
+        for n, batch in enumerate(batches):
+            if progress:
+                progress(n / float(len(batches)))
+            for tx, rx in batch:
+                pairs = [(tx, rx)] if slow else batch
+                res = self.t.request(pairs, tx, [0x3E, 0x00], tmo, expect=rx)
+                if any(r == rx for r, _ in res):
+                    found.append((tx, rx))
+        return found
+
+    def read_module_codes(self, tx, rx):
+        pair = [(tx, rx)]
+        res = self._req(pair, tx, [0x19, 0x02, 0xFF], 1.0)
+        if res and res[0][1][:1] == b"\x59":
+            p = res[0][1]
+            codes = []
+            for i in range(3, len(p) - 3, 4):
+                status = p[i + 3]
+                if not status & 0x0F:
+                    continue
+                code = obd.decode_dtc(p[i], p[i + 1])
+                if p[i + 2]:
+                    code += "-%02X" % p[i + 2]
+                kind = "Активная" if status & 0x01 else "Сохранённая" if status & 0x08 else "Ожидающая"
+                codes.append({"code": code, "kind": kind, "status": "0x%02X" % status, "source": "UDS"})
+            return "UDS", codes
+        res = self._req(pair, tx, [0x18, 0x00, 0xFF, 0x00], 1.0)
+        if res and res[0][1][:1] == b"\x58":
+            p = res[0][1]
+            codes = []
+            for i in range(2, len(p) - 2, 3):
+                code = obd.decode_dtc(p[i], p[i + 1])
+                if code != "P0000":
+                    codes.append({"code": code, "kind": "Сохранённая", "status": "0x%02X" % p[i + 2],
+                                  "source": "KWP"})
+            return "KWP2000", codes
+        res = self._req(pair, tx, [0x17, 0xFF, 0x00], 1.0)   # KWP «прочитать статус» — запасной вариант
+        if res and res[0][1][:1] == b"\x57":
+            p = res[0][1]
+            codes = []
+            for i in range(2, len(p) - 2, 3):
+                code = obd.decode_dtc(p[i], p[i + 1])
+                if code != "P0000":
+                    codes.append({"code": code, "kind": "Сохранённая", "source": "KWP"})
+            return "KWP2000", codes
+        return "только OBD / не ответил", []
+
+    # ---------- SSM ----------
+    def ssm_connect(self, tx, kline=False):
+        c = SSMClient(self.t, tx, tx + 8, kline=kline)
+        try:
+            if not c.init():
+                return None
+        except Exception as e:
+            self.log.log("SSM", "Блок 0x%03X: %s" % (tx, e))
+            return None
+        params, switches = self.defs.supported(c.init_data, c.ecu_id, tx == 0x7E1)
+        self.ssm[tx] = {"client": c, "params": params, "switches": switches, "kline": kline}
+        self.log.log("SSM", "%s: ECU ID %s, датчиков %d, переключателей %d%s" % (
+            SSM_UNITS.get(tx, hex(tx)), c.ecu_id, len(params), len(switches), " (K-line)" if kline else ""))
+        return self.ssm[tx]
+
+    # ---------- полное сканирование ----------
+    def start_scan(self):
+        with self.lock:
+            self._need()
+            if self.scan_state["running"]:
+                return self.scan_state
+            self.scan_state = {"running": True, "step": "Начинаю", "progress": 0, "result": None, "error": None}
+        threading.Thread(target=self._scan_worker, daemon=True).start()
+        return self.scan_state
+
+    def _step(self, text, progress):
+        self.scan_state["step"] = text
+        self.scan_state["progress"] = int(progress)
+        self.log.log("SCAN", text)
+
+    def _scan_worker(self):
+        try:
+            with self.lock:
+                self._step("Напряжение и VIN", 2)
+                voltage = self.t.read_voltage()
+                vin = self.read_vin()
+                self._step("Ошибки по OBD-II", 6)
+                obd_codes = self.read_obd_codes()
+                mil = self.read_mil()
+                modules = {}
+                for rx, codes in obd_codes.items():
+                    modules[rx - 8] = {"tx": rx - 8, "rx": rx, "protocol": ["OBD-II"], "codes": list(codes)}
+                for rx in mil:
+                    modules.setdefault(rx - 8, {"tx": rx - 8, "rx": rx, "protocol": ["OBD-II"], "codes": []})
+
+                self._step("Заводской протокол Subaru (SSM)", 10)
+                self.ssm = {}
+                for tx in (0x7E0, 0x7E1):
+                    s = self.ssm_connect(tx)
+                    if not s and hasattr(self.t, "kline") and not isinstance(self.t, SimTransport):
+                        try:
+                            s = self.ssm_connect(tx, kline=True)
+                        except Exception as e:
+                            self.log.log("SSM", "K-line недоступна: %s" % e)
+                    if not s:
+                        continue
+                    m = modules.setdefault(tx, {"tx": tx, "rx": tx + 8, "protocol": [], "codes": []})
+                    m["protocol"].append("SSM (K-line)" if s["kline"] else "SSM")
+                    m["ecu_id"] = s["client"].ecu_id
+                    if tx == 0x7E0:
+                        self._step("Заводские коды двигателя (SSM)", 14)
+                        codes = read_dtcs(s["client"], self.defs)
+                        if codes is None:
+                            m["note"] = "Карта заводских кодов для этого ЭБУ не подошла — показаны коды OBD/UDS"
+                        else:
+                            m["codes"] += codes
+
+                self._step("Поиск всех блоков на шине CAN", 18)
+                found = self.discover_modules(lambda f: self._step("Поиск блоков на шине CAN", 18 + f * 57))
+                total = max(1, len(found))
+                for n, (tx, rx) in enumerate(found):
+                    self._step("Чтение ошибок блока 0x%03X" % tx, 75 + 23 * n / total)
+                    proto, codes = self.read_module_codes(tx, rx)
+                    m = modules.setdefault(tx, {"tx": tx, "rx": rx, "protocol": [], "codes": []})
+                    if codes or not m["protocol"]:
+                        m["protocol"].append(proto)
+                    m["codes"] += codes
+                result = self._finish(modules, voltage, vin, mil)
+            self.scan_state.update({"running": False, "step": "Готово", "progress": 100, "result": result})
+        except Exception as e:
+            self.log.log("ERR", "Сканирование: %s" % e)
+            self.scan_state.update({"running": False, "error": str(e)})
+
+    def _describe(self, c):
+        c.update(dtc_db.lookup(c["code"]))
+        if not c["known"]:
+            en = c.get("title_en") or self.defs.title_en(c["code"].split("-")[0])
+            if en:
+                c["title"] = "%s (описание Subaru, англ.)" % en.capitalize()
+                c["known"] = True
+                c["en_only"] = True
+        return c
+
+    def _finish(self, modules, voltage, vin, mil):
+        out = []
+        for tx in sorted(modules):
+            m = modules[tx]
+            m["name"] = self.name_of(tx)
+            m["id"] = "%03X" % tx
+            m["mil"] = mil.get(m["rx"], {}).get("mil")
+            m["protocol"] = " + ".join(dict.fromkeys(m["protocol"])) or "—"
+            m["ssm"] = tx in self.ssm
+            merged = {}
+            for c in m["codes"]:
+                key = c["code"]
+                if key in merged:
+                    old = merged[key]
+                    for k in c["kind"].split(", "):
+                        if k not in old["kind"]:
+                            old["kind"] += ", " + k
+                    if c.get("source") and c["source"] not in old.get("source", ""):
+                        old["source"] = old.get("source", "") + "+" + c["source"]
+                    if c.get("title_en") and not old.get("title_en"):
+                        old["title_en"] = c["title_en"]
+                else:
+                    merged[key] = dict(c)
+            m["codes"] = [self._describe(c) for c in merged.values()]
+            out.append(m)
+        result = {"time": time.strftime("%Y-%m-%d %H:%M:%S"), "voltage": voltage, "vin": vin,
+                  "modules": out, "total_codes": sum(len(m["codes"]) for m in out)}
+        self._learn(result)
+        try:
+            self.sync.send_scan(result, self.device_name)
+        except Exception as e:
+            self.log.log("SYNC", "Отчёт не поставлен в очередь: %s" % e)
+        result["ask_consent"] = self.sync.configured() and self.sync.consent() is None
+        self.last_scan = result
+        path = os.path.join(self.reports, time.strftime("scan_%Y%m%d_%H%M%S.json"))
+        _save_json(path, result)
+        result["report"] = os.path.basename(path)
+        return result
+
+    # ---------- обучение: запоминаем всё, что нашли на машинах ----------
+    def _learn(self, result):
+        path = os.path.join(self.data, "learned.json")
+        db = _load_json(path, {"cars": {}, "unknown_codes": {}})
+        car = db["cars"].setdefault(result["vin"] or "VIN не прочитан", {"modules": {}, "scans": 0})
+        car["scans"] += 1
+        car["last_scan"] = result["time"]
+        for m in result["modules"]:
+            rec = car["modules"].get(m["id"])
+            m["new"] = rec is None
+            if rec is None:
+                rec = car["modules"][m["id"]] = {"first_seen": result["time"]}
+            rec.update({"last_seen": result["time"], "protocol": m["protocol"], "name": m["name"]})
+            if m.get("ecu_id"):
+                rec["ecu_id"] = m["ecu_id"]
+            for c in m["codes"]:
+                if not c["known"]:
+                    u = db["unknown_codes"].setdefault(c["code"], {"count": 0, "modules": []})
+                    u["count"] += 1
+                    if m["id"] not in u["modules"]:
+                        u["modules"].append(m["id"])
+        _save_json(path, db)
+
+    def learned(self):
+        db = _load_json(os.path.join(self.data, "learned.json"), {"cars": {}, "unknown_codes": {}})
+        return db
+
+    # ---------- стирание ----------
+    def clear(self, module_id):
+        with self.lock:
+            self._need()
+            tx = int(module_id, 16)
+            rx = tx + 8
+            before = self._codes_of(tx, rx)
+            backup = os.path.join(self.reports,
+                                  time.strftime("before_clear_%03X_%%Y%%m%%d_%%H%%M%%S.json" % tx))
+            _save_json(backup, {"module": "%03X" % tx, "name": self.name_of(tx), "codes": before})
+            self.log.log("CLR", "Стирание ошибок блока 0x%03X, копия: %s" % (tx, backup))
+            if 0x7E0 <= tx <= 0x7E7:
+                self._req([(tx, rx)], tx, [0x04], 2.0)
+            if getattr(self.t, "max_payload", 4000) >= 4:
+                res = self._req([(tx, rx)], tx, [0x14, 0xFF, 0xFF, 0xFF], 2.0)
+                if not res or res[0][1][:1] != b"\x54":
+                    self._req([(tx, rx)], tx, [0x14, 0xFF, 0x00], 2.0)
+            time.sleep(0.5)
+            after = [self._describe(c) for c in self._codes_of(tx, rx)]
+            return {"module": "%03X" % tx, "cleared": max(0, len(before) - len(after)),
+                    "remaining": after, "backup": os.path.basename(backup)}
+
+    def ssm_clear_memory(self, module_id):
+        """Полный сброс памяти ЭБУ по SSM: ошибки + обученные значения (адаптации)."""
+        with self.lock:
+            self._need()
+            tx = int(module_id, 16)
+            s = self.ssm.get(tx) or self.ssm_connect(tx)
+            if not s:
+                raise RuntimeError("Блок не отвечает по SSM")
+            before = self._codes_of(tx, tx + 8)
+            backup = os.path.join(self.reports,
+                                  time.strftime("before_reset_%03X_%%Y%%m%%d_%%H%%M%%S.json" % tx))
+            _save_json(backup, {"module": "%03X" % tx, "codes": before})
+            ok = s["client"].write(0x000060, 0x40)
+            self.log.log("CLR", "SSM сброс памяти 0x%03X: %s" % (tx, "успешно" if ok else "блок не подтвердил"))
+            if not ok:
+                raise RuntimeError("Блок не подтвердил сброс памяти")
+            time.sleep(0.5)
+            after = [self._describe(c) for c in self._codes_of(tx, tx + 8)]
+            return {"module": "%03X" % tx, "cleared": max(0, len(before) - len(after)),
+                    "remaining": after, "backup": os.path.basename(backup)}
+
+    def _codes_of(self, tx, rx):
+        codes = []
+        if 0x7E0 <= tx <= 0x7E7:
+            for sid, kind in ((0x03, "Сохранённая"), (0x07, "Ожидающая"), (0x0A, "Постоянная")):
+                for _, p in self._req([(tx, rx)], tx, [sid], 0.5):
+                    if p and p[0] == sid + 0x40:
+                        codes += [{"code": c, "kind": kind, "source": "OBD"} for c in obd.parse_obd_dtcs(p)]
+        if tx == 0x7E0 and tx in self.ssm:
+            extra = read_dtcs(self.ssm[tx]["client"], self.defs) or []
+            codes += extra
+        _, extra = self.read_module_codes(tx, rx)
+        codes += extra
+        merged = {}
+        for c in codes:
+            if c["code"] in merged:
+                if c["kind"] not in merged[c["code"]]["kind"]:
+                    merged[c["code"]]["kind"] += ", " + c["kind"]
+            else:
+                merged[c["code"]] = c
+        return list(merged.values())
+
+    # ---------- датчики ----------
+    def _discover_pids(self):
+        self.ecu_pids = {}
+        for rx, p in self._req(OBD_PAIRS, FUNCTIONAL, [0x01, 0x00], 0.5):
+            pids = obd.parse_supported(p, 0x00)
+            base = 0x00
+            while pids and (base + 0x20) in pids and base < 0xE0:
+                base += 0x20
+                tx = rx - 8
+                res = self._req([(tx, rx)], tx, [0x01, base], 0.3)
+                more = obd.parse_supported(res[0][1], base) if res else []
+                if not more:
+                    break
+                pids += more
+            self.ecu_pids[rx] = sorted(p for p in pids if p % 0x20 != 0 and p not in (0x01, 0x03, 0x1C))
+
+    def live(self, with_ssm=True):
+        with self.lock:
+            self._need()
+            if not self.ecu_pids:
+                self._discover_pids()
+            ecus = []
+            for rx, pids in sorted(self.ecu_pids.items()):
+                tx = rx - 8
+                pair = [(tx, rx)]
+                raw = {}
+                per = 6 if getattr(self.t, "max_payload", 4000) >= 7 else 1
+                known = [p for p in pids if p in obd.PIDS and (rx, p) not in self.single_only]
+                for i in range(0, len(known), per):
+                    chunk = known[i:i + per]
+                    res = self._req(pair, tx, [0x01] + chunk, 0.3)
+                    got = obd.parse_multi_pid(res[0][1]) if res else {}
+                    raw.update(got)
+                    for p in chunk:
+                        if p not in got and len(chunk) > 1:
+                            self.single_only.add((rx, p))
+                for p in pids:
+                    if p in raw:
+                        continue
+                    res = self._req(pair, tx, [0x01, p], 0.25)
+                    if res and len(res[0][1]) > 2 and res[0][1][0] == 0x41:
+                        raw[p] = list(res[0][1][2:])
+                values = []
+                for p in pids:
+                    if p not in raw:
+                        continue
+                    name, value, unit = obd.decode_pid(p, raw[p])
+                    item = {"pid": "%02X" % p, "name": name, "value": value, "unit": unit}
+                    if p in obd.GAUGES:
+                        item["range"] = obd.GAUGES[p]
+                    values.append(item)
+                ecus.append({"id": "%03X" % tx, "name": self.name_of(tx) + " — OBD-II", "values": values})
+
+            if with_ssm:
+                if not self.ssm:
+                    for tx in (0x7E0, 0x7E1):
+                        self.ssm_connect(tx)
+                for tx, s in sorted(self.ssm.items()):
+                    addrs = SSMDefs.addresses(s["params"], s["switches"])
+                    mem = s["client"].read(addrs)
+                    cache, values = {}, []
+                    for p in s["params"]:
+                        v = self.defs.evaluate(p, mem, cache)
+                        if v is None:
+                            continue
+                        c = p.conv()
+                        if isinstance(v, float):
+                            v = round(v, 3 if abs(v) < 10 else 1)
+                        values.append({"pid": p.id, "name": p.name_ru, "value": v,
+                                       "unit": UNITS_RU.get(c.units, c.units) if c else ""})
+                    for sw in s["switches"]:
+                        b = mem.get(sw["addr"])
+                        if b is None:
+                            continue
+                        values.append({"pid": sw["id"], "name": sw["name_ru"],
+                                       "value": "Вкл" if b >> sw["bit"] & 1 else "Выкл", "unit": "", "switch": True})
+                    ecus.append({"id": "%03X-SSM" % tx, "name": "%s — заводские датчики Subaru (ECU ID %s)" % (
+                        SSM_UNITS.get(tx, hex(tx)), s["client"].ecu_id), "values": values})
+            return {"ecus": ecus, "time": time.time()}
+
+    # ---------- обновления ----------
+    def update_defs(self):
+        report = updater.update_defs(self.base, self.defs.version)
+        if self.sync.configured():
+            try:
+                report.append(self.sync.pull_kb())
+                dtc_db.load_kb(os.path.join(self.data, "kb_codes.json"))
+            except SyncError as e:
+                report.append("Общая база знаний: %s" % e)
+        self.reload_defs()
+        self.ssm = {}
+        return {"report": report, "defs": self.defs.file, "defs_version": self.defs.version}
+
+    def update_app(self):
+        report = updater.update_app(self.base)
+        return {"report": report, "restart": any(r.startswith("Обновлено") for r in report)}
+
+    def update_check(self, force=False):
+        now = time.time()
+        cached = getattr(self, "_upd_cache", None)
+        if cached and not force and now - cached[0] < 6 * 3600:
+            return cached[1]
+        try:
+            res = updater.check_app(self.base)
+        except Exception as e:
+            res = {"available": False, "configured": True, "error": str(e),
+                   "current": updater.local_version(self.base).get("version")}
+        self._upd_cache = (now, res)
+        return res
+
+    def set_repo(self, repo, branch="main"):
+        src = updater.sources(self.base)
+        src["repo"] = repo.strip()
+        src["branch"] = (branch or "main").strip()
+        _save_json(os.path.join(self.data, "update_sources.json"), src)
+        self._upd_cache = None
+        return self.update_check(force=True)
+
+    def update_info(self):
+        src = updater.sources(self.base)
+        db = self.learned()
+        return {"defs": self.defs.file, "defs_version": self.defs.version,
+                "params": len(self.defs.params) + len(self.defs.ecuparams),
+                "ssm_codes": len(self.defs.dtcs), "app_zip": src.get("app_zip", ""),
+                "repo": src.get("repo", ""), "branch": src.get("branch", "main"),
+                "version": updater.local_version(self.base).get("version"),
+                "cars": len(db.get("cars", {})), "unknown_codes": db.get("unknown_codes", {}),
+                "learned": db.get("cars", {})}
+
+    def set_app_source(self, url):
+        path = os.path.join(self.data, "update_sources.json")
+        src = updater.sources(self.base)
+        src["app_zip"] = url.strip()
+        _save_json(path, src)
+        return {"ok": True}
+
+    # ======================= СЕРВИСНЫЕ ФУНКЦИИ (SSM) =======================
+    def _svc_unit(self, tx):
+        s = self.ssm.get(tx) or self.ssm_connect(tx)
+        if not s:
+            raise RuntimeError("Блок %s не отвечает по заводскому протоколу SSM" % SSM_UNITS.get(tx, hex(tx)))
+        return s
+
+    def _conditions(self, tx, need_test_mode=False):
+        """Проверка условий безопасности по живым данным блока. -> (ok, [пункты])."""
+        s = self._svc_unit(tx)
+        c = s["client"]
+        items = []
+        eng = self.ssm.get(0x7E0)
+        src = eng["client"] if eng else c
+        mem = src.read([service.ADDR_RPM_HI, service.ADDR_RPM_LO, service.ADDR_SPEED, service.ADDR_BATT,
+                        service.ADDR_TESTMODE])
+        hi, lo = mem.get(service.ADDR_RPM_HI), mem.get(service.ADDR_RPM_LO)
+        if hi is None or lo is None:
+            items.append({"ok": False, "text": "Не удалось прочитать обороты двигателя"})
+        else:
+            rpm = ((hi << 8) | lo) / 4.0
+            items.append({"ok": rpm <= 100, "text": "Двигатель заглушен (%d об/мин)" % rpm})
+        spd = mem.get(service.ADDR_SPEED)
+        items.append({"ok": spd == 0, "text": "Машина стоит (%s км/ч)" % ("?" if spd is None else spd)})
+        volt = self.t.read_voltage()
+        if volt is None and mem.get(service.ADDR_BATT) is not None:
+            volt = round(mem[service.ADDR_BATT] * 0.08, 1)
+        items.append({"ok": volt is not None and volt >= 12.0,
+                      "text": "Аккумулятор не ниже 12 В (%s В)" % (volt if volt is not None else "?")})
+        if need_test_mode:
+            if service.has_test_mode(src.init_data, True):
+                tm = mem.get(service.ADDR_TESTMODE)
+                on = tm is not None and bool(tm >> service.TESTMODE_BIT & 1)
+                items.append({"ok": on, "text": "Тестовый разъём подключён (зелёный разъём под рулём)"})
+            else:
+                items.append({"ok": False, "text": "Блок не сообщает о тестовом режиме — тесты недоступны"})
+        return all(i["ok"] for i in items), items
+
+    def service_info(self, module_id):
+        with self.lock:
+            self._need()
+            tx = int(module_id, 16)
+            s = self._svc_unit(tx)
+            init = s["client"].init_data
+            is_engine = tx == 0x7E0
+            acts = service.actuators_for(init, is_engine)
+            adjs = service.adjustments_for(init, is_engine)
+            addrs = sorted({a["lo"] for a in adjs} | {a["hi"] for a in adjs if a["hi"]})
+            mem = s["client"].read(addrs) if addrs else {}
+            backup = self._svc_backup().get(s["client"].ecu_id, {})
+            for a in adjs:
+                raw = self._adj_raw(a, mem)
+                a["raw"] = raw
+                a["value"] = service.raw2scaled(raw, a["formula"], a["precision"]) if raw is not None else None
+                a["default_value"] = service.raw2scaled(a["default"], a["formula"], a["precision"])
+                a["options"] = [[r, service.raw2scaled(r, a["formula"], a["precision"])]
+                                for r in service.raw_range(a)]
+                a["original"] = backup.get(str(a["index"]))
+            ok, cond = self._conditions(tx, need_test_mode=bool(acts))
+            return {"module": module_id, "ecu_id": s["client"].ecu_id, "actuators": acts, "adjustments": adjs,
+                    "conditions": cond, "ready": ok, "active": self._act_state(),
+                    "max_seconds": service.MAX_TEST_SECONDS}
+
+    @staticmethod
+    def _adj_raw(a, mem):
+        lo = mem.get(a["lo"])
+        if lo is None:
+            return None
+        if a["hi"]:
+            hi = mem.get(a["hi"])
+            if hi is None:
+                return None
+            return (hi << 8) | lo
+        return lo
+
+    def _svc_backup(self):
+        return _load_json(os.path.join(self.data, "service_backup.json"), {})
+
+    # ---------- регулировки ----------
+    def adjustment_set(self, module_id, index, raw, reason="изменение"):
+        with self.lock:
+            self._need()
+            if self.act:
+                raise RuntimeError("Сначала остановите тест исполнительного механизма")
+            tx = int(module_id, 16)
+            s = self._svc_unit(tx)
+            adjs = {a["index"]: a for a in service.adjustments_for(s["client"].init_data, tx == 0x7E0)}
+            a = adjs.get(int(index))
+            if not a:
+                raise RuntimeError("Эта регулировка не поддерживается блоком")
+            raw = int(raw)
+            if not service.in_range(a, raw):
+                raise RuntimeError("Значение вне заводских пределов — запись отменена")
+            ok, cond = self._conditions(tx)
+            if not ok:
+                raise RuntimeError("Условия безопасности не выполнены: " +
+                                   "; ".join(i["text"] for i in cond if not i["ok"]))
+            addrs = [a["lo"]] + ([a["hi"]] if a["hi"] else [])
+            before = self._adj_raw(a, s["client"].read(addrs))
+            if before is None:
+                raise RuntimeError("Не удалось прочитать текущее значение — запись отменена")
+            # сохраняем самое первое (исходное) значение навсегда
+            path = os.path.join(self.data, "service_backup.json")
+            bk = self._svc_backup()
+            unit = bk.setdefault(s["client"].ecu_id, {})
+            unit.setdefault(str(a["index"]), before)
+            _save_json(path, bk)
+            self.log.log("SVC", "%s: %s %s -> %s (raw %d -> %d)" % (
+                reason, a["title"], service.raw2scaled(before, a["formula"], a["precision"]),
+                service.raw2scaled(raw, a["formula"], a["precision"]), before, raw))
+            ok = s["client"].write(a["lo"], raw & 0xFF)
+            if ok and a["hi"]:
+                ok = s["client"].write(a["hi"], (raw >> 8) & 0xFF)
+            after = self._adj_raw(a, s["client"].read(addrs))
+            if not ok or after != raw:
+                # не сошлось — возвращаем как было
+                s["client"].write(a["lo"], before & 0xFF)
+                if a["hi"]:
+                    s["client"].write(a["hi"], (before >> 8) & 0xFF)
+                self.log.log("SVC", "Проверка не прошла (прочитано %s), значение возвращено" % after)
+                raise RuntimeError("Блок не принял значение — исходное значение возвращено")
+            return {"ok": True, "value": service.raw2scaled(after, a["formula"], a["precision"]), "raw": after}
+
+    def adjustment_restore(self, module_id, index):
+        tx = int(module_id, 16)
+        s = self._svc_unit(tx)
+        orig = self._svc_backup().get(s["client"].ecu_id, {}).get(str(int(index)))
+        if orig is None:
+            raise RuntimeError("Исходное значение не сохранялось — регулировку не меняли")
+        return self.adjustment_set(module_id, index, orig, "возврат исходного")
+
+    # ---------- тесты исполнительных механизмов ----------
+    def _act_state(self):
+        a = self.act
+        if not a:
+            return None
+        return {"module": "%03X" % a["tx"], "index": a["item"]["index"], "title": a["item"]["title"],
+                "left": max(0, round(a["until"] - time.time(), 1)), "reason": a.get("reason")}
+
+    def actuator_start(self, module_id, index, seconds):
+        self.actuator_stop()
+        with self.lock:
+            self._need()
+            tx = int(module_id, 16)
+            s = self._svc_unit(tx)
+            items = {a["index"]: a for a in service.actuators_for(s["client"].init_data, tx == 0x7E0)}
+            item = items.get(int(index))
+            if not item:
+                raise RuntimeError("Этот тест не поддерживается блоком")
+            ok, cond = self._conditions(tx, need_test_mode=True)
+            if not ok:
+                raise RuntimeError("Условия безопасности не выполнены: " +
+                                   "; ".join(i["text"] for i in cond if not i["ok"]))
+            all_addrs = sorted({a["addr"] for a in items.values()})
+            for addr in all_addrs:              # сначала гасим все механизмы
+                if not s["client"].write(addr, 0x00):
+                    raise RuntimeError("Блок не принял команду остановки — тест не запущен")
+            seconds = max(1, min(service.MAX_TEST_SECONDS, int(seconds)))
+            stop = threading.Event()
+            self.act = {"tx": tx, "item": item, "stop": stop, "until": time.time() + seconds,
+                        "addrs": all_addrs, "client": s["client"]}
+            self.log.log("SVC", "Тест «%s» запущен на %d с" % (item["title"], seconds))
+            th = threading.Thread(target=self._actuator_loop, args=(self.act,), daemon=True)
+            self.act["thread"] = th
+            th.start()
+            return {"ok": True, "active": self._act_state()}
+
+    def _actuator_loop(self, act):
+        c, item = act["client"], act["item"]
+        reason = "время вышло"
+        last_check = 0
+        fails = 0
+        try:
+            while not act["stop"].is_set():
+                if time.time() >= act["until"]:
+                    break
+                if self.last_ping and time.time() - self.last_ping > 6:
+                    reason = "окно программы не отвечает"
+                    break
+                with self.lock:
+                    if not self.t:
+                        reason = "адаптер отключён"
+                        break
+                    ok = c.write(item["addr"], item["mask"])
+                    if time.time() - last_check > 1.0:   # раз в секунду — снова проверяем условия
+                        last_check = time.time()
+                        good, cond = self._conditions(act["tx"], need_test_mode=True)
+                        if not good:
+                            reason = "нарушено условие: " + "; ".join(i["text"] for i in cond if not i["ok"])
+                            break
+                fails = 0 if ok else fails + 1
+                if fails >= 3:
+                    reason = "блок перестал отвечать"
+                    break
+                time.sleep(0.1)
+            else:
+                reason = "остановлен"
+        except Exception as e:
+            reason = "ошибка: %s" % e
+        finally:
+            self._actuator_all_off(act)
+            act["reason"] = reason
+            self.log.log("SVC", "Тест «%s» остановлен: %s" % (item["title"], reason))
+            if self.act is act:
+                self.act = None
+                self.last_act_reason = "«%s» — %s" % (item["title"], reason)
+
+    def _actuator_all_off(self, act):
+        for _ in range(3):
+            try:
+                with self.lock:
+                    if not self.t:
+                        return
+                    if all(act["client"].write(a, 0x00) for a in act["addrs"]):
+                        return
+            except Exception:
+                pass
+            time.sleep(0.2)
+        self.log.log("ERR", "Не удалось подтвердить остановку механизмов! Выключите зажигание.")
+
+    def actuator_stop(self):
+        a = self.act
+        if a:
+            a["stop"].set()
+            th = a.get("thread")
+            if th and th is not threading.current_thread():
+                th.join(timeout=3)
+        return {"ok": True, "last": getattr(self, "last_act_reason", None)}
+
+    def actuator_status(self):
+        return {"active": self._act_state(), "last": getattr(self, "last_act_reason", None)}
+
+    # ---------- симулятор: управление состоянием машины ----------
+    def sim_set(self, engine=None, test_mode=None):
+        if not isinstance(self.t, SimTransport):
+            raise RuntimeError("Только для симулятора")
+        if engine is not None:
+            self.t.car.engine_running = bool(engine)
+        if test_mode is not None:
+            self.t.car.test_mode = bool(test_mode)
+        return {"engine": self.t.car.engine_running, "test_mode": self.t.car.test_mode}
+
+    # ======================= ОБЩАЯ БАЗА =======================
+    def sync_status(self):
+        return self.sync.status()
+
+    def sync_consent(self, on):
+        self.sync.set_consent(on)
+        if on and self.last_scan:
+            self.sync.send_scan(self.last_scan, self.device_name)
+        return self.sync.status()
+
+    def sync_config(self, url, key, dev_key=None):
+        if url is not None:
+            self.sync.set_config(url, key or "")
+        if dev_key:
+            self.sync.set_dev_key(dev_key)
+        return self.sync.status()
+
+    def sync_send_log(self, note):
+        return self.sync.send_log(self.log.path, note)
+
+    def make_share_zip(self):
+        """Архив для передачи людям: без личных данных, журналов, ключа разработчика."""
+        import zipfile
+        personal = {"data/learned.json", "data/service_backup.json", "data/settings.json",
+                    "data/kb_modules.json", "data/kb_codes.json"}
+        skip_dirs = ("logs", "reports", "backup", "outbox", "share", "python", "window", "__pycache__")
+        out_dir = os.path.join(self.base, "share")
+        os.makedirs(out_dir, exist_ok=True)
+        path = os.path.join(out_dir, "SubaruDiag.zip")
+        with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+            for root, dirs, files in os.walk(self.base):
+                rel_root = os.path.relpath(root, self.base).replace("\\", "/")
+                dirs[:] = [d for d in dirs if d not in skip_dirs and not d.startswith(".")]
+                for f in files:
+                    rel = (f if rel_root == "." else rel_root + "/" + f).replace("\\", "/")
+                    if rel in personal or f.endswith((".tmp", ".rejected", ".pyc")):
+                        continue
+                    try:
+                        z.write(os.path.join(root, f), "SubaruDiag/" + rel)
+                    except OSError:
+                        pass   # занятый или недоступный служебный файл — пропускаем
+        try:
+            if os.name == "nt":
+                os.startfile(out_dir)
+        except Exception:
+            pass
+        return {"path": path}

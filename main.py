@@ -163,7 +163,8 @@ def open_window(url, app_mode):
     if app_mode:
         exe = find_app_browser()
         if exe:
-            profile = os.path.join(os.environ.get("LOCALAPPDATA", BASE), "SubaruDiag", "window")
+            # профиль окна — отдельно от папки программы, чтобы не попадал в архивы и обновления
+            profile = os.path.join(os.environ.get("LOCALAPPDATA") or os.path.dirname(BASE), "SubaruDiag-window")
             os.makedirs(profile, exist_ok=True)
             # флаги экономят память и процессор на слабых компьютерах
             subprocess.Popen([exe, "--app=" + url, "--user-data-dir=" + profile,

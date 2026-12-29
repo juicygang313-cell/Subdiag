@@ -38,7 +38,7 @@ New-Item -ItemType Directory -Force -Path $dest | Out-Null
 # общие настройки — копируем, только если их ещё нет; личные данные — не копируем никогда
 $keep = @('modules.json', 'dtc_custom.json', 'update_sources.json', 'sync.json')
 $personal = @('learned.json', 'service_backup.json', 'settings.json', 'kb_modules.json', 'kb_codes.json')
-robocopy $src $dest /E /NFL /NDL /NJH /NJS /NP /XD logs reports backup outbox share __pycache__ /XF $keep $personal install.bat install.ps1 | Out-Null
+robocopy $src $dest /E /NFL /NDL /NJH /NJS /NP /XD logs reports backup outbox share window python __pycache__ /XF $keep $personal install.bat install.ps1 | Out-Null
 foreach ($f in $keep) {
     $s = Join-Path $src "data\$f"; $d = Join-Path $dest "data\$f"
     if ((Test-Path $s) -and -not (Test-Path $d)) { Copy-Item $s $d }
@@ -110,6 +110,7 @@ $un.Save()
 
 Write-Host ''
 Write-Host 'Готово! Значок SubaruDiag на рабочем столе и в меню «Пуск».' -ForegroundColor Green
+Remove-Item (Join-Path $dest 'window') -Recurse -Force -ErrorAction SilentlyContinue   # старое место профиля окна
 Write-Host "Папку $dest можно скопировать на флешку и запускать файлом run.bat на любом компьютере."
 Start-Process -FilePath $pyw -ArgumentList ('"' + (Join-Path $dest 'main.py') + '" --app') -WorkingDirectory $dest
 Start-Sleep -Seconds 3
